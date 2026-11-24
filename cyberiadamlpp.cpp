@@ -22,9 +22,14 @@
 
 #include <algorithm>
 #include <sstream>
-#include <fstream>
+#include <cstdio>
 #include <iostream>
 #include <cmath>
+#ifdef _WIN32
+#include <codecvt>
+#include <locale>
+#include <stdexcept>
+#endif
 #include "cyberiadamlpp.h"
 
 #define CYB_CHECK_RESULT(r) this->check_cyberiada_error((r), std::string(__FILE__) + ":" + std::to_string(__LINE__))
@@ -4712,6 +4717,20 @@ std::ostream& LocalDocument::dump(std::ostream& os) const
 	return os;
 }
 
+// fopen of a UTF-8 path: the narrow fopen of Windows takes the ANSI code page
+static FILE* open_utf8_file(const String& path, const char* mode)
+{
+#ifdef _WIN32
+	try {
+		std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> conv;
+		return _wfopen(conv.from_bytes(path).c_str(), conv.from_bytes(mode).c_str());
+	} catch (const std::range_error&) {
+		// not UTF-8: a path in the ANSI code page
+	}
+#endif
+	return fopen(path.c_str(), mode);
+}
+
 void LocalDocument::open(const String& path,
 						 DocumentFormat f,
 						 DocumentGeometryFormat gf,
@@ -4722,14 +4741,21 @@ void LocalDocument::open(const String& path,
 						 bool skip_meta_format,
 						 bool strict)
 {
-	std::ifstream file(path);
-	if (!file.is_open()) {
+	FILE* file = open_utf8_file(path, "rb");
+	if (!file) {
 		throw FileException("Cannot open file " + path);
 	}
-	std::string content((std::istreambuf_iterator<char>(file)), 
-						std::istreambuf_iterator<char>());
-
-	file.close();
+	std::string content;
+	char chunk[BUFSIZ];
+	size_t n;
+	while ((n = fread(chunk, 1, sizeof(chunk), file)) > 0) {
+		content.append(chunk, n);
+	}
+	bool failed = ferror(file) != 0;
+	fclose(file);
+	if (failed) {
+		throw FileException("Cannot read file " + path);
+	}
 	if (content.length() == 0) {
 		throw FileException("File " + path + " is empty");
 	}
@@ -4748,12 +4774,14 @@ void LocalDocument::save(bool round, bool skip_geometry, bool check_initial,
 	encode(buffer, file_format, round, skip_geometry, check_initial,
 		   strict_actions, skip_empty_behavior);
 
-	std::ofstream file(file_path, std::ios::binary);
-	if (!file.is_open()) {
+	FILE* file = open_utf8_file(file_path, "wb");
+	if (!file) {
 		throw FileException("Cannot open file " + file_path);
 	}
-	file << buffer.c_str();
-	file.close();
+	bool failed = fwrite(buffer.c_str(), 1, buffer.length(), file) != buffer.length();
+	if (fclose(file) != 0 || failed) {
+		throw FileException("Cannot write file " + file_path);
+	}
 }
 
 void LocalDocument::save_as(const String& path,

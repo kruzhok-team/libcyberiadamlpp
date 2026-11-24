@@ -1286,6 +1286,7 @@ namespace Cyberiada {
 		LocalDocument(const LocalDocument& ld);
 
 		void                           reset();
+		// the paths are UTF-8 on every platform, Windows included
 		void                           open(const String& path,
 											DocumentFormat f = formatDetect,
 											DocumentGeometryFormat gf = geometryFormatQt,

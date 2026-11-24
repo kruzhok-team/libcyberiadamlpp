@@ -1,5 +1,11 @@
 # libcyberiadamlpp project changelog
 
+## Version 1.2.1 (unreleased)
+
+Fixed:
+- Windows: `LocalDocument::open`, `save` and `save_as` take a non-ASCII
+  (UTF-8) path; the file is read in the binary mode.
+
 ## Version 1.2.0
 
 Added:
