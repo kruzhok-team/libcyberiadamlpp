@@ -1,6 +1,6 @@
 # libcyberiadamlpp project changelog
 
-## Version 1.2.1 (unreleased)
+## Version 1.2.1
 
 Fixed:
 - Windows: `LocalDocument::open`, `save` and `save_as` take a non-ASCII
