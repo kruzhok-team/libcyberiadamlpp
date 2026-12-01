@@ -85,6 +85,12 @@ init();
     </node>
     <edge id="n0-s1" source="n0" target="s1">
       <data key="dPivot"/>
+      <data key="dSourcePoint">
+        <point x="50.000000" y="20.000000"/>
+      </data>
+      <data key="dTargetPoint">
+        <point x="10.000000" y="10.000000"/>
+      </data>
     </edge>
     <edge id="subj2" source="n0" target="s2">
       <data key="dPivot"/>
@@ -92,6 +98,16 @@ init();
     <edge id="n1-s1" source="n1" target="s1">
       <data key="dPivot">dName</data>
       <data key="dChunk">State</data>
+      <data key="dGeometry">
+        <point x="51.000000" y="22.000000"/>
+        <point x="53.000000" y="24.000000"/>
+      </data>
+      <data key="dSourcePoint">
+        <point x="51.000000" y="22.000000"/>
+      </data>
+      <data key="dTargetPoint">
+        <point x="3.000000" y="4.000000"/>
+      </data>
     </edge>
     <edge id="subj4" source="n1" target="s2">
       <data key="dPivot">dName</data>
