@@ -1,5 +1,17 @@
 # libcyberiadamlpp project changelog
 
+## Version 1.2.2 (unreleased)
+
+Added:
+- the architecture documents (`Cyberiada-GraphML-Architecture-1.0`, EXT-ARCH, libcyberiadaml
+  1.2.1): `Architecture`, `ArchElement`, `Port`, `Junction`, `Level`, `Connection` and their
+  records, the `architecture` overloads of `open` and `decode`, the factory,
+  `Document::check_arch`, `ArchException`, the diff flag `diffRecords` and the kind
+  `diffKindConnection`.
+
+Fixed:
+- a failed layout call frees its C document.
+
 ## Version 1.2.1
 
 Fixed:

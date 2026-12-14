@@ -64,6 +64,8 @@ namespace Cyberiada {
 	static const String DEFAULT_LAPKI_FORMAT = "Cyberiada-GraphML-Lapki";
 	static const String META_NODE_NAME = "CGML_META";
 	static const String META_NODE_ID = "nMeta";
+	static const String ARCH_ROOT_ID = "G";            // the root graph of a new architecture
+	static const String PORT_ID_SEPARATOR = ":";       // <element id>:<port name>
 	static const String VERTEX_ID_PREFIX = "n";
 	static const String SM_ID_PREFIX = "G";
 	static const String TRANTISION_ID_SEP = "-";
@@ -180,6 +182,11 @@ CyberiadaNode* Element::to_node() const
 	case elementSubmachineState: node->type = cybNodeSubmachineState; break;
 	case elementEntryPoint:     node->type = cybNodeEntryPoint; break;
 	case elementExitPoint:      node->type = cybNodeExitPoint; break;
+	case elementArchitecture:   node->type = cybNodeArchitecture; break;
+	case elementArchElement:    node->type = cybNodeElement; break;
+	case elementPort:           node->type = cybNodePort; break;
+	case elementJunction:       node->type = cybNodeJunction; break;
+	case elementLevel:          node->type = cybNodeLevel; break;
 	default:
 		std::cerr << id << " " << type << std::endl;
 		CYB_ASSERT(false);
@@ -222,6 +229,12 @@ std::ostream& Element::dump(std::ostream& os) const
 	case elementEntryPoint:     type_str = "Entry Point"; break;
 	case elementExitPoint:      type_str = "Exit Point"; break;
 	case elementTransition:     type_str = "Transition"; break;
+	case elementArchitecture:   type_str = "Architecture"; break;
+	case elementArchElement:    type_str = "Element"; break;
+	case elementPort:           type_str = "Port"; break;
+	case elementJunction:       type_str = "Junction"; break;
+	case elementLevel:          type_str = "Level"; break;
+	case elementConnection:     type_str = "Connection"; break;
 	default:
 		CYB_ASSERT(false);
 	}
@@ -249,6 +262,7 @@ void Element::check_cyberiada_error(int res, const String& msg) const
 	case CYBERIADA_ACTION_FORMAT_ERROR: throw ActionException(msg);
 	case CYBERIADA_METADATA_FORMAT_ERROR: throw MetainformationException(msg);
 	case CYBERIADA_FA_ERROR: throw FAException(msg);
+	case CYBERIADA_ARCH_ERROR: throw ArchException(msg);
 	case CYBERIADA_NOT_FOUND: throw NotFoundException(msg);
 	case CYBERIADA_BAD_PARAMETER: throw ParametersException(msg);
     case CYBERIADA_ASSERT: throw AssertException(msg);
@@ -1352,7 +1366,7 @@ CyberiadaNode* ElementCollection::to_node() const
 	for (ElementList::const_iterator i = children.begin(); i != children.end(); i++) {
 		const Element* e = *i;
 		CYB_ASSERT(e);
-		if (e->get_type() == elementTransition) {
+		if (e->get_type() == elementTransition || e->get_type() == elementConnection) {
 			continue;
 		}
 		CyberiadaNode* child = e->to_node();
@@ -1598,6 +1612,34 @@ void ElementCollection::rebind_subjects(ElementCollection& root)
 	}
 }
 
+// the records of an architecture element, a level or a connection
+static Records records_from_c(const CyberiadaMetaStringList* list)
+{
+	Records result;
+	for (const CyberiadaMetaStringList* sl = list; sl; sl = sl->next) {
+		Record r;
+		r.name = sl->name ? sl->name : "";
+		r.value = sl->value ? sl->value : "";
+		result.push_back(r);
+	}
+	return result;
+}
+
+static CyberiadaMetaStringList* records_to_c(const Records& records)
+{
+	CyberiadaMetaStringList *first = NULL, *last = NULL;
+	for (Records::const_iterator i = records.begin(); i != records.end(); i++) {
+		CyberiadaMetaStringList* sl = cyberiada_new_meta_string(i->name.c_str(), i->value.c_str());
+		if (last) {
+			last->next = sl;
+		} else {
+			first = sl;
+		}
+		last = sl;
+	}
+	return first;
+}
+
 void ElementCollection::import_nodes_recursively(CyberiadaNode* nodes, Element** metainfo_element)
 {
 	ElementType t = get_type();
@@ -1772,6 +1814,36 @@ void ElementCollection::import_nodes_recursively(CyberiadaNode* nodes, Element**
 			break;
 		}
 
+		case cybNodeElement: {
+			ArchElement* arch_element = new ArchElement(this, n->id, n->title ? n->title : "", rect, _color);
+			arch_element->set_records(records_from_c(n->records));
+			element = arch_element;
+			break;
+		}
+
+		case cybNodeLevel: {
+			Level* level = new Level(this, n->id, n->title ? n->title : "", rect, _color);
+			level->set_records(records_from_c(n->records));
+			element = level;
+			break;
+		}
+
+		case cybNodePort:
+			if (n->title) {
+				element = new Port(this, n->id, n->title, point, _color);
+			} else {
+				element = new Port(this, n->id, point, _color);
+			}
+			break;
+
+		case cybNodeJunction:
+			if (n->title) {
+				element = new Junction(this, n->id, n->title, point, _color);
+			} else {
+				element = new Junction(this, n->id, point, _color);
+			}
+			break;
+
 		default:
 			throw CybMLException("Unsupported node type " + std::to_string(n->type));
 		}
@@ -1787,7 +1859,10 @@ void ElementCollection::import_nodes_recursively(CyberiadaNode* nodes, Element**
 				t = get_type();
 				if (t != elementSM &&
 					t != elementSimpleState &&
-					t != elementCompositeState) {
+					t != elementCompositeState &&
+					t != elementArchitecture &&
+					t != elementArchElement &&
+					t != elementLevel) {
 					
 					throw CybMLException("Children nodes inside element with type " + std::to_string(t));
 				}
@@ -2644,136 +2719,135 @@ void StateMachine::import_edges(CyberiadaEdge* edges)
 	}
 }
 
-void StateMachine::import_edge(CyberiadaEdge* e)
-{
-	CYB_ASSERT(e->id);
-
-	Element* element = NULL;
-	Point    source_point, target_point, label_point;
+// the geometry and the colour of an edge
+struct EdgeGeometry {
+	Point    source_point;
+	Point    target_point;
+	Point    label_point;
 	Rect     label_rect;
 	Polyline polyline;
-	Color    _color;
-	Action   action;
+	Color    color;
 
-	if (e->geometry_source_point) {
-		source_point = Point(e->geometry_source_point);
-	}
-	if (e->geometry_target_point) {
-		target_point = Point(e->geometry_target_point);
-	}
-	if (e->geometry_label_point) {
-		label_point = Point(e->geometry_label_point);
-	}
-	if (e->geometry_label_rect) {
-		label_rect = Rect(e->geometry_label_rect);
-	}
-	if (e->geometry_polyline) {
+	explicit EdgeGeometry(const CyberiadaEdge* e)
+	{
+		if (e->geometry_source_point) {
+			source_point = Point(e->geometry_source_point);
+		}
+		if (e->geometry_target_point) {
+			target_point = Point(e->geometry_target_point);
+		}
+		if (e->geometry_label_point) {
+			label_point = Point(e->geometry_label_point);
+		}
+		if (e->geometry_label_rect) {
+			label_rect = Rect(e->geometry_label_rect);
+		}
 		for (CyberiadaPolyline* pl = e->geometry_polyline; pl; pl = pl->next) {
 			polyline.push_back(Point(pl->point.x, pl->point.y));
 		}
-	}
-	if (e->color) {
-		_color = Color(e->color);
-	}
-
-	Element* source_element = find_element_by_id(e->source_id);
-	CYB_ASSERT(source_element);
-	Element* target_element = find_element_by_id(e->target_id);
-	CYB_ASSERT(target_element);
-	Comment* comment = NULL;
-	
-	switch (e->type) {
-	case cybEdgeExternalTransition:
-	case cybEdgeLocalTransition:
-		if (e->action) {
-			action = Action(e->action->trigger, e->action->guard, e->action->behavior,
-							EventPropagation(e->action->propagation));
+		if (e->color) {
+			color = Color(e->color);
 		}
-
-		element = new Transition(this, e->type == cybEdgeExternalTransition ? transitionExternal: transitionLocal, 
-								 e->id, e->source_id, e->target_id,
-								 action, polyline, source_point, target_point, label_point,
-								 label_rect, _color);
-		break;
-
-	case cybEdgeComment:
-		CYB_ASSERT(source_element->get_type() == elementComment ||
-				   source_element->get_type() == elementFormalComment);
-		CYB_ASSERT(e->comment_subject);
-
-		comment = static_cast<Comment*>(source_element);
-		
-		if (e->comment_subject->type == cybCommentSubjectNode) {
-			comment->add_subject(CommentSubject(e->id, target_element, source_point, target_point, polyline));
-		} else {
-			CommentSubjectType cst;
-			if (e->comment_subject->type == cybCommentSubjectNameFragment) {
-				cst = commentSubjectName;
-			} else if (e->comment_subject->type == cybCommentSubjectDataFragment) {
-				cst = commentSubjectData;
-			} else {
-				throw CybMLException("Unsupported comment subject type " + std::to_string(e->comment_subject->type));
-			}
-			CYB_ASSERT(e->comment_subject->fragment);
-			comment->add_subject(CommentSubject(e->id, target_element, cst, e->comment_subject->fragment,
-												source_point, target_point, polyline));
-		}			
-		break;
-		
-	default:
-		throw CybMLException("Unsupported edge type " + std::to_string(e->type));
 	}
+};
 
-	// comment subject edges are attached to the comment above
-	if (element) {
-		add_element(element);
+// a comment link becomes a subject of its comment
+static void import_comment_link(ElementCollection* root, const CyberiadaEdge* e)
+{
+	CYB_ASSERT(e->id);
+	Element* source_element = root->find_element_by_id(e->source_id);
+	CYB_ASSERT(source_element);
+	Element* target_element = root->find_element_by_id(e->target_id);
+	CYB_ASSERT(target_element);
+	CYB_ASSERT(source_element->get_type() == elementComment ||
+			   source_element->get_type() == elementFormalComment);
+	CYB_ASSERT(e->comment_subject);
+
+	EdgeGeometry g(e);
+	Comment* comment = static_cast<Comment*>(source_element);
+	if (e->comment_subject->type == cybCommentSubjectNode) {
+		comment->add_subject(CommentSubject(e->id, target_element, g.source_point, g.target_point, g.polyline));
+	} else {
+		CommentSubjectType cst;
+		if (e->comment_subject->type == cybCommentSubjectNameFragment) {
+			cst = commentSubjectName;
+		} else if (e->comment_subject->type == cybCommentSubjectDataFragment) {
+			cst = commentSubjectData;
+		} else {
+			throw CybMLException("Unsupported comment subject type " + std::to_string(e->comment_subject->type));
+		}
+		CYB_ASSERT(e->comment_subject->fragment);
+		comment->add_subject(CommentSubject(e->id, target_element, cst, e->comment_subject->fragment,
+											g.source_point, g.target_point, g.polyline));
 	}
 }
 
-void StateMachine::export_edges(CyberiadaEdge** edges, const CyberiadaSM* new_sm) const
+static void append_edges(CyberiadaEdge** edges, CyberiadaEdge* edge)
 {
-	CyberiadaEdge* edge;
-	size_t c = 0;
-	std::vector<const Transition*> transitions = get_transitions();
-	for (std::vector<const Transition*>::const_iterator i = transitions.begin(); i != transitions.end(); i++) {
-		const Transition* t = *i;
-		edge = t->to_edge();
-		if (*edges) {
-			CyberiadaEdge* e = *edges;
-			while (e->next) e = e->next;
-			e->next = edge;
-		} else {
-			*edges = edge;
-		}
-		c++;
+	if (*edges) {
+		CyberiadaEdge* e = *edges;
+		while (e->next) e = e->next;
+		e->next = edge;
+	} else {
+		*edges = edge;
 	}
-	std::vector<const Comment*> comments = get_comments();
-	for (std::vector<const Comment*>::const_iterator j = comments.begin(); j != comments.end(); j++) {
-		const Comment* comment = *j;
-		edge = comment->subjects_to_edges();
-		if (*edges) {
-			CyberiadaEdge* e = *edges;
-			while (e->next) e = e->next;
-			e->next = edge;
-		} else {
-			*edges = edge;
-		}
-	}
-	edge = *edges;
-	while (edge) {
+}
+
+// the end pointers of the exported edges
+static void resolve_edge_ends(CyberiadaEdge* edges, const CyberiadaSM* new_sm)
+{
+	for (CyberiadaEdge* edge = edges; edge; edge = edge->next) {
 		edge->source = cyberiada_graph_find_node_by_id(new_sm->nodes, edge->source_id);
 		edge->target = cyberiada_graph_find_node_by_id(new_sm->nodes, edge->target_id);
 		if (!edge->target && edge->type == cybEdgeComment) {
-			// the comment subject refers to a transition (8.5)
-			for (CyberiadaEdge* t = *edges; t; t = t->next) {
+			// the comment subject refers to a transition or a connection (8.5)
+			for (CyberiadaEdge* t = edges; t; t = t->next) {
 				if (t != edge && t->id && String(t->id) == String(edge->target_id)) {
 					edge->target_edge = t;
 					break;
 				}
 			}
 		}
-		edge = edge->next;
 	}
+}
+
+void StateMachine::import_edge(CyberiadaEdge* e)
+{
+	CYB_ASSERT(e->id);
+
+	if (e->type == cybEdgeComment) {
+		import_comment_link(this, e);
+		return ;
+	}
+	if (e->type != cybEdgeExternalTransition && e->type != cybEdgeLocalTransition) {
+		throw CybMLException("Unsupported edge type " + std::to_string(e->type));
+	}
+	CYB_ASSERT(find_element_by_id(e->source_id));
+	CYB_ASSERT(find_element_by_id(e->target_id));
+
+	EdgeGeometry g(e);
+	Action action;
+	if (e->action) {
+		action = Action(e->action->trigger, e->action->guard, e->action->behavior,
+						EventPropagation(e->action->propagation));
+	}
+	add_element(new Transition(this, e->type == cybEdgeExternalTransition ? transitionExternal: transitionLocal,
+							   e->id, e->source_id, e->target_id,
+							   action, g.polyline, g.source_point, g.target_point, g.label_point,
+							   g.label_rect, g.color));
+}
+
+void StateMachine::export_edges(CyberiadaEdge** edges, const CyberiadaSM* new_sm) const
+{
+	std::vector<const Transition*> transitions = get_transitions();
+	for (std::vector<const Transition*>::const_iterator i = transitions.begin(); i != transitions.end(); i++) {
+		append_edges(edges, (*i)->to_edge());
+	}
+	std::vector<const Comment*> comments = get_comments();
+	for (std::vector<const Comment*>::const_iterator j = comments.begin(); j != comments.end(); j++) {
+		append_edges(edges, (*j)->subjects_to_edges());
+	}
+	resolve_edge_ends(*edges, new_sm);
 }
 
 SMIsomorphismResult StateMachine::check_isomorphism(const StateMachine& sm,
@@ -2936,7 +3010,13 @@ static StateMachineDiff diff_from_c(const CyberiadaSMDiff* d)
 		const CyberiadaEdgeDiff* ed = d->edges + i;
 		const CyberiadaEdge* edge = ed->e1 ? ed->e1 : ed->e2;
 		ElementDiff e;
-		e.kind = (edge && edge->type == cybEdgeComment) ? diffKindCommentLink : diffKindTransition;
+		if (edge && edge->type == cybEdgeComment) {
+			e.kind = diffKindCommentLink;
+		} else if (edge && edge->type == cybEdgeConnection) {
+			e.kind = diffKindConnection;
+		} else {
+			e.kind = diffKindTransition;
+		}
 		e.first = ed->e1 ? diff_id(ed->e1->id) : ID();
 		e.second = ed->e2 ? diff_id(ed->e2->id) : ID();
 		e.first_comment = diff_link_comment(ed->e1);
@@ -2994,6 +3074,482 @@ StateMachineDiff StateMachine::diff(const StateMachine& sm, const DiffOptions& o
 }
 
 // -----------------------------------------------------------------------------
+// Architecture documents (EXT-ARCH)
+// -----------------------------------------------------------------------------
+
+static const String EMPTY_RECORD_VALUE;
+
+bool RecordHolder::has_record(const String& name) const
+{
+	for (Records::const_iterator i = records.begin(); i != records.end(); i++) {
+		if (i->name == name) {
+			return true;
+		}
+	}
+	return false;
+}
+
+const String& RecordHolder::get_record(const String& name) const
+{
+	for (Records::const_iterator i = records.begin(); i != records.end(); i++) {
+		if (i->name == name) {
+			return i->value;
+		}
+	}
+	throw NotFoundException("No record " + name);
+}
+
+const String& RecordHolder::record_value(const String& name) const
+{
+	for (Records::const_iterator i = records.begin(); i != records.end(); i++) {
+		if (i->name == name) {
+			return i->value;
+		}
+	}
+	return EMPTY_RECORD_VALUE;
+}
+
+void RecordHolder::set_record(const String& name, const String& value)
+{
+	if (name.empty()) {
+		throw ParametersException("Empty record name");
+	}
+	for (Records::iterator i = records.begin(); i != records.end(); i++) {
+		if (i->name == name) {
+			i->value = value;
+			return ;
+		}
+	}
+	Record r;
+	r.name = name;
+	r.value = value;
+	records.push_back(r);
+}
+
+void RecordHolder::remove_record(const String& name)
+{
+	for (Records::iterator i = records.begin(); i != records.end(); i++) {
+		if (i->name == name) {
+			records.erase(i);
+			return ;
+		}
+	}
+	throw NotFoundException("No record " + name);
+}
+
+std::ostream& RecordHolder::dump_records(std::ostream& os) const
+{
+	if (!records.empty()) {
+		os << ", records: {";
+		for (Records::const_iterator i = records.begin(); i != records.end(); i++) {
+			os << "'" << i->name << "': '" << i->value << "'";
+			if (std::next(i) != records.end()) {
+				os << ", ";
+			}
+		}
+		os << "}";
+	}
+	return os;
+}
+
+// a collection always has a name: an empty one is no dName of the node
+static void arch_drop_empty_title(CyberiadaNode* node)
+{
+	if (node->title && !*(node->title)) {
+		free(node->title);
+		node->title = NULL;
+		node->title_len = 0;
+	}
+}
+
+Port::Port(Element* _parent, const ID& _id, const Point& p, const Color& _color):
+	Vertex(_parent, elementPort, _id, p, _color)
+{
+}
+
+Port::Port(Element* _parent, const ID& _id, const Name& _name, const Point& p, const Color& _color):
+	Vertex(_parent, elementPort, _id, _name, p, _color)
+{
+}
+
+Element* Port::copy(Element* _parent) const
+{
+	Port* port = new Port(*this);
+	port->update_parent(_parent);
+	return port;
+}
+
+Junction::Junction(Element* _parent, const ID& _id, const Point& p, const Color& _color):
+	Vertex(_parent, elementJunction, _id, p, _color)
+{
+}
+
+Junction::Junction(Element* _parent, const ID& _id, const Name& _name, const Point& p, const Color& _color):
+	Vertex(_parent, elementJunction, _id, _name, p, _color)
+{
+}
+
+Element* Junction::copy(Element* _parent) const
+{
+	Junction* junction = new Junction(*this);
+	junction->update_parent(_parent);
+	return junction;
+}
+
+ArchElement::ArchElement(Element* _parent, const ID& _id, const Name& _name, const Rect& r, const Color& _color):
+	ElementCollection(_parent, elementArchElement, _id, _name, r, _color)
+{
+}
+
+ArchElement::ArchElement(const ArchElement& e):
+	ElementCollection(e), RecordHolder(e)
+{
+}
+
+std::vector<const Port*> ArchElement::get_ports() const
+{
+	std::vector<const Port*> result;
+	for (ElementList::const_iterator i = children.begin(); i != children.end(); i++) {
+		if ((*i)->get_type() == elementPort) {
+			result.push_back(static_cast<const Port*>(*i));
+		}
+	}
+	return result;
+}
+
+std::vector<Port*> ArchElement::get_ports()
+{
+	std::vector<Port*> result;
+	for (ElementList::iterator i = children.begin(); i != children.end(); i++) {
+		if ((*i)->get_type() == elementPort) {
+			result.push_back(static_cast<Port*>(*i));
+		}
+	}
+	return result;
+}
+
+CyberiadaNode* ArchElement::to_node() const
+{
+	CyberiadaNode* node = ElementCollection::to_node();
+	arch_drop_empty_title(node);
+	node->records = records_to_c(records);
+	return node;
+}
+
+Element* ArchElement::copy(Element* _parent) const
+{
+	ArchElement* e = new ArchElement(*this);
+	e->update_parent(_parent);
+	return e;
+}
+
+std::ostream& ArchElement::dump(std::ostream& os) const
+{
+	Element::dump(os);
+	dump_records(os);
+	ElementCollection::dump(os);
+	os << "}";
+	return os;
+}
+
+Level::Level(Element* _parent, const ID& _id, const Name& _name, const Rect& r, const Color& _color):
+	ElementCollection(_parent, elementLevel, _id, _name, r, _color)
+{
+}
+
+Level::Level(const Level& l):
+	ElementCollection(l), RecordHolder(l)
+{
+}
+
+CyberiadaNode* Level::to_node() const
+{
+	CyberiadaNode* node = ElementCollection::to_node();
+	arch_drop_empty_title(node);
+	node->records = records_to_c(records);
+	return node;
+}
+
+Element* Level::copy(Element* _parent) const
+{
+	Level* l = new Level(*this);
+	l->update_parent(_parent);
+	return l;
+}
+
+std::ostream& Level::dump(std::ostream& os) const
+{
+	Element::dump(os);
+	dump_records(os);
+	ElementCollection::dump(os);
+	os << "}";
+	return os;
+}
+
+Connection::Connection(Element* _parent, const ID& _id, const ID& _source_id, const ID& _target_id,
+					   const Polyline& pl, const Point& sp, const Point& tp,
+					   const Point& label_p, const Rect& label_r, const Color& c):
+	Element(_parent, elementConnection, _id), source_id(_source_id), target_id(_target_id),
+	source_point(sp), target_point(tp), label_point(label_p), label_rect(label_r), polyline(pl), color(c)
+{
+}
+
+CyberiadaEdge* Connection::to_edge() const
+{
+	CYB_ASSERT(!source_id.empty());
+	CYB_ASSERT(!target_id.empty());
+	CyberiadaEdge* edge = cyberiada_new_edge(get_id().c_str(), source_id.c_str(), target_id.c_str(), 0);
+	edge->type = cybEdgeConnection;
+	edge->records = records_to_c(records);
+	if (source_point.valid) {
+		edge->geometry_source_point = source_point.c_point();
+	}
+	if (target_point.valid) {
+		edge->geometry_target_point = target_point.c_point();
+	}
+	if (label_point.valid) {
+		edge->geometry_label_point = label_point.c_point();
+	}
+	if (label_rect.valid) {
+		edge->geometry_label_rect = label_rect.c_rect();
+	}
+	if (has_polyline()) {
+		edge->geometry_polyline = polyline.c_polyline();
+	}
+	if (has_color()) {
+		cyberiada_copy_string(&(edge->color), &(edge->color_len), color.c_str());
+	}
+	return edge;
+}
+
+Rect Connection::get_bound_rect(const Document& d) const
+{
+	Rect r;
+	if (has_polyline()) {
+		r.expand(polyline, d);
+	}
+	return r;
+}
+
+void Connection::update(const Point& source, const Point& target)
+{
+	source_point = source;
+	target_point = target;
+}
+
+void Connection::update(const Polyline& pl)
+{
+	polyline = pl;
+}
+
+void Connection::update(const ID& source, const ID& target)
+{
+	source_id = source;
+	target_id = target;
+}
+
+void Connection::update_label(const Point& _label_point)
+{
+	label_point = _label_point;
+	label_rect = Rect();
+}
+
+void Connection::update_label(const Rect& _label_rect)
+{
+	label_rect = _label_rect;
+	label_point = Point();
+}
+
+void Connection::clean_geometry()
+{
+	source_point = Point();
+	target_point = Point();
+	label_point = Point();
+	label_rect = Rect();
+	polyline.clear();
+	CYB_ASSERT(!has_geometry());
+}
+
+void Connection::round_geometry()
+{
+	if (has_geometry()) {
+		source_point.round();
+		target_point.round();
+		label_point.round();
+		label_rect.round();
+		polyline.round();
+	}
+}
+
+Element* Connection::copy(Element* _parent) const
+{
+	Connection* c = new Connection(*this);
+	c->update_parent(_parent);
+	return c;
+}
+
+std::ostream& Connection::dump(std::ostream& os) const
+{
+	Element::dump(os);
+	os << ", source: '" << source_id << "'";
+	os << ", target: '" << target_id << "'";
+	dump_records(os);
+	if (source_point.valid) {
+		os << ", sp: " << source_point;
+	}
+	if (target_point.valid) {
+		os << ", tp: " << target_point;
+	}
+	if (label_point.valid) {
+		os << ", label: " << label_point;
+	} else if (label_rect.valid) {
+		os << ", rect: " << label_rect;
+	}
+	if (has_polyline()) {
+		os << ", polyline: " << polyline;
+	}
+	if (has_color()) {
+		os << ", color: " << color;
+	}
+	os << "}";
+	return os;
+}
+
+Architecture::Architecture(Element* _parent, const ID& _id, const Name& _name, const Rect& r):
+	ElementCollection(_parent, elementArchitecture, _id, _name, r)
+{
+}
+
+Architecture::Architecture(const Architecture& a):
+	ElementCollection(a)
+{
+}
+
+std::vector<const Comment*> Architecture::get_comments() const
+{
+	ElementTypes types = { elementComment, elementFormalComment };
+	std::vector<const Comment*> result;
+	ConstElementList comments = find_elements_by_types(types);
+	for (ConstElementList::const_iterator i = comments.begin(); i != comments.end(); i++) {
+		result.push_back(static_cast<const Comment*>(*i));
+	}
+	return result;
+}
+
+std::vector<Comment*> Architecture::get_comments()
+{
+	ElementTypes types = { elementComment, elementFormalComment };
+	std::vector<Comment*> result;
+	ElementList comments = find_elements_by_types(types);
+	for (ElementList::iterator i = comments.begin(); i != comments.end(); i++) {
+		result.push_back(static_cast<Comment*>(*i));
+	}
+	return result;
+}
+
+std::vector<const Connection*> Architecture::get_connections() const
+{
+	std::vector<const Connection*> result;
+	for (ElementList::const_iterator i = children.begin(); i != children.end(); i++) {
+		if ((*i)->get_type() == elementConnection) {
+			result.push_back(static_cast<const Connection*>(*i));
+		}
+	}
+	return result;
+}
+
+std::vector<Connection*> Architecture::get_connections()
+{
+	std::vector<Connection*> result;
+	for (ElementList::iterator i = children.begin(); i != children.end(); i++) {
+		if ((*i)->get_type() == elementConnection) {
+			result.push_back(static_cast<Connection*>(*i));
+		}
+	}
+	return result;
+}
+
+Rect Architecture::get_bound_rect(const Document& d) const
+{
+	if (has_geometry()) {
+		return get_geometry_rect();
+	}
+	return ElementCollection::get_bound_rect(d);
+}
+
+void Architecture::from_sm(const CyberiadaSM* sm, Element** metainfo_element)
+{
+	if (sm) {
+		if (sm->nodes && sm->nodes->children) {
+			import_nodes_recursively(sm->nodes->children, metainfo_element);
+		}
+		if (sm->edges) {
+			import_edges(sm->edges);
+		}
+	}
+}
+
+void Architecture::import_edges(CyberiadaEdge* edges)
+{
+	for (CyberiadaEdge* e = edges; e; e = e->next) {
+		if (e->type == cybEdgeComment) {
+			continue;
+		}
+		if (e->type != cybEdgeConnection) {
+			throw CybMLException("Unsupported edge type " + std::to_string(e->type) + " in an architecture");
+		}
+		CYB_ASSERT(e->id);
+		CYB_ASSERT(find_element_by_id(e->source_id));
+		CYB_ASSERT(find_element_by_id(e->target_id));
+		EdgeGeometry g(e);
+		Connection* c = new Connection(this, e->id, e->source_id, e->target_id, g.polyline,
+									   g.source_point, g.target_point, g.label_point, g.label_rect, g.color);
+		c->set_records(records_from_c(e->records));
+		add_element(c);
+	}
+	// a comment link may refer to a connection, the links come last
+	for (CyberiadaEdge* e = edges; e; e = e->next) {
+		if (e->type == cybEdgeComment) {
+			import_comment_link(this, e);
+		}
+	}
+}
+
+CyberiadaSM* Architecture::to_sm() const
+{
+	CyberiadaSM* new_sm = cyberiada_new_sm();
+	new_sm->nodes = to_node();
+	arch_drop_empty_title(new_sm->nodes);
+	CyberiadaEdge* edges = NULL;
+	std::vector<const Connection*> connections = get_connections();
+	for (std::vector<const Connection*>::const_iterator i = connections.begin(); i != connections.end(); i++) {
+		append_edges(&edges, (*i)->to_edge());
+	}
+	std::vector<const Comment*> comments = get_comments();
+	for (std::vector<const Comment*>::const_iterator j = comments.begin(); j != comments.end(); j++) {
+		append_edges(&edges, (*j)->subjects_to_edges());
+	}
+	resolve_edge_ends(edges, new_sm);
+	new_sm->edges = edges;
+	return new_sm;
+}
+
+Element* Architecture::copy(Element* _parent) const
+{
+	Architecture* a = new Architecture(*this);
+	a->update_parent(_parent);
+	return a;
+}
+
+std::ostream& Architecture::dump(std::ostream& os) const
+{
+	Element::dump(os);
+	ElementCollection::dump(os);
+	os << "}";
+	return os;
+}
+
+// -----------------------------------------------------------------------------
 // Cyberiada-GraphML Document
 // -----------------------------------------------------------------------------
 Document::Document(DocumentGeometryFormat format):
@@ -3026,6 +3582,9 @@ void Document::reset(DocumentGeometryFormat format)
 
 StateMachine* Document::new_state_machine(const String& sm_name, const Rect& r)
 {
+	if (is_architecture()) {
+		throw ParametersException("An architecture document has no state machines");
+	}
 	StateMachine* sm = new StateMachine(this, generate_sm_id(), sm_name, r);
 	add_element(sm);
 	check_geometry_update(r);
@@ -3035,6 +3594,9 @@ StateMachine* Document::new_state_machine(const String& sm_name, const Rect& r)
 
 StateMachine* Document::new_state_machine(const ID& _id, const String& sm_name, const Rect& r)
 {
+	if (is_architecture()) {
+		throw ParametersException("An architecture document has no state machines");
+	}
 	check_id_uniqueness(_id);
 	
 	StateMachine* sm = new StateMachine(this, _id, sm_name, r); 
@@ -3602,10 +4164,110 @@ bool Document::update_metainfo_from_comment(const String&)
 	return false;
 }
 
+void Document::reset_architecture(const Name& _name, const String& platform)
+{
+	check_nonempty_string(_name);
+	check_nonempty_string(platform);
+	reset();
+	// no standard version, no default orders: the parameters of a state machine
+	metainfo.standard_version = String();
+	metainfo.transition_order = transitionOrderNone;
+	metainfo.event_propagation = docEventPropagationNone;
+	Architecture* arch = new Architecture(this, ARCH_ROOT_ID);
+	add_element(arch);
+	metainfo_element = new Comment(arch, META_NODE_ID, String(), META_NODE_NAME, false);
+	arch->add_element(metainfo_element);
+	Element::set_name(_name);
+	metainfo.set_string(CYBERIADA_META_NAME, _name);
+	metainfo.set_string(CYBERIADA_META_PLATFORM, platform);
+	update_metainfo_element();
+}
+
+ArchElement* Document::new_arch_element(ElementCollection* _parent, const Name& _id, const String& element_type,
+										const Rect& r, const Color& _color)
+{
+	check_arch_parent(_parent);
+	check_nonempty_string(_id);
+	check_nonempty_string(element_type);
+	check_id_uniqueness(_id);
+
+	ArchElement* e = new ArchElement(_parent, _id, _id, r, _color);
+	e->set_record(CYBERIADA_ARCH_RECORD_TYPE, element_type);
+	_parent->add_element(e);
+	check_geometry_update(r);
+	return e;
+}
+
+Port* Document::new_port(ArchElement* element, const Name& _name, const Point& p)
+{
+	check_parent_element(element);
+	check_nonempty_string(_name);
+	ID port_id = element->get_id() + PORT_ID_SEPARATOR + _name;
+	check_id_uniqueness(port_id);
+
+	Port* port = new Port(element, port_id, _name, p);
+	element->add_element(port);
+	check_geometry_update(p);
+	return port;
+}
+
+Junction* Document::new_junction(ElementCollection* _parent, const Point& p)
+{
+	check_arch_parent(_parent);
+
+	Junction* junction = new Junction(_parent, generate_vertex_id(_parent), p);
+	_parent->add_element(junction);
+	check_geometry_update(p);
+	return junction;
+}
+
+Level* Document::new_level(Architecture* arch, const Name& _name, const String& kind, const Rect& r)
+{
+	check_parent_element(arch);
+	check_nonempty_string(_name);
+	check_nonempty_string(kind);
+
+	Level* level = new Level(arch, generate_vertex_id(arch), _name, r);
+	level->set_record(CYBERIADA_ARCH_RECORD_LEVEL, kind);
+	arch->add_element(level);
+	check_geometry_update(r);
+	return level;
+}
+
+Connection* Document::new_connection(Architecture* arch, Element* source, Element* target,
+									 const Polyline& pl, const Point& sp, const Point& tp)
+{
+	check_parent_element(arch);
+	check_connection_end(source);
+	check_connection_end(target);
+
+	Connection* c = new Connection(arch, generate_transition_id(source->get_id(), target->get_id()),
+								   source->get_id(), target->get_id(), pl, sp, tp);
+	arch->add_element(c);
+	check_geometry_update(sp);
+	check_geometry_update(tp);
+	check_geometry_update(pl);
+	return c;
+}
+
 void Document::check_parent_element(const Element* _parent) const
 {
 	if (!_parent) {
 		throw ParametersException("No parent element");
+	}
+}
+
+void Document::check_arch_parent(const Element* _parent) const
+{
+	if (!_parent || (_parent->get_type() != elementArchitecture && _parent->get_type() != elementLevel)) {
+		throw ParametersException("The parent is not the architecture or a level");
+	}
+}
+
+void Document::check_connection_end(const Element* element) const
+{
+	if (!element || (element->get_type() != elementPort && element->get_type() != elementJunction)) {
+		throw ParametersException("A connection end is not a port or a junction");
 	}
 }
 
@@ -3695,7 +4357,8 @@ void Document::check_comment_subject_element(const Element* element) const
 	if (!element) {
 		throw ParametersException("Empty element");
 	}
-	if (element->get_type() == elementRoot || element->get_type() == elementSM) {
+	if (element->get_type() == elementRoot || element->get_type() == elementSM ||
+		element->get_type() == elementArchitecture) {
 		throw ParametersException("Bad element to comment");
 	}
 }
@@ -3795,6 +4458,49 @@ FAFindingList Document::check_fa() const
 	return result;
 }
 
+bool Document::is_architecture() const
+{
+	return !children.empty() && children.front()->get_type() == elementArchitecture;
+}
+
+const Architecture* Document::get_architecture() const
+{
+	return is_architecture() ? static_cast<const Architecture*>(children.front()) : NULL;
+}
+
+Architecture* Document::get_architecture()
+{
+	return is_architecture() ? static_cast<Architecture*>(children.front()) : NULL;
+}
+
+ArchFindingList Document::check_arch() const
+{
+	ArchFindingList result;
+	CyberiadaDocument doc;
+	CyberiadaArchFinding* findings = NULL;
+
+	if (!is_architecture()) {
+		return result;
+	}
+	cyberiada_init_sm_document(&doc);
+	to_document(&doc);
+	int res = cyberiada_check_arch_document(&doc, &findings);
+	cyberiada_cleanup_sm_document(&doc);
+	if (res != CYBERIADA_NO_ERROR && res != CYBERIADA_ARCH_ERROR) {
+		CYB_CHECK_RESULT(res);
+	}
+	for (const CyberiadaArchFinding* f = findings; f; f = f->next) {
+		ArchFinding finding;
+		finding.requirement = f->requirement ? f->requirement : "";
+		finding.rule = f->rule ? f->rule : "";
+		finding.element = f->element_id ? f->element_id : "";
+		finding.message = f->message ? f->message : "";
+		result.push_back(finding);
+	}
+	cyberiada_destroy_arch_findings(findings);
+	return result;
+}
+
 DocumentDiff Document::diff(const Document& d) const
 {
 	return diff(d, DiffOptions());
@@ -3822,7 +4528,7 @@ DocumentDiff Document::diff(const Document& d, const DiffOptions& options) const
 				side = copies[i];
 			}
 			// a document without a state machine is an empty side of the diff
-			if (!side->get_state_machines().empty()) {
+			if (!side->get_state_machines().empty() || side->is_architecture()) {
 				side->to_document(docs + i);
 			}
 		}
@@ -3956,8 +4662,9 @@ void Document::update_from_document(DocumentGeometryFormat gf, CyberiadaDocument
 	try {		
 
 		CYB_ASSERT(doc->meta_info);
-		CYB_ASSERT(doc->meta_info->standard_version);
-		metainfo.standard_version = doc->meta_info->standard_version;
+		// an architecture has no standard version
+		CYB_ASSERT(doc->meta_info->standard_version || cyberiada_document_is_architecture(doc));
+		metainfo.standard_version = doc->meta_info->standard_version ? doc->meta_info->standard_version : "";
 		metainfo.strings.clear();
 		for (CyberiadaMetaStringList* sl = doc->meta_info->strings; sl; sl = sl->next) {
 			if (sl->name && sl->value) {
@@ -3974,9 +4681,21 @@ void Document::update_from_document(DocumentGeometryFormat gf, CyberiadaDocument
 		for (CyberiadaSM* sm = doc->state_machines; sm; sm = sm->next) {
 			CyberiadaNode* root = sm->nodes;
 			CYB_ASSERT(root);
-			CYB_ASSERT(root->type == cybNodeSM);
 			CYB_ASSERT(!root->next);
 			CYB_ASSERT(root->id);
+			if (root->type == cybNodeArchitecture) {
+				Architecture* arch = new Architecture(this, root->id, root->title ? root->title : "",
+													  root->geometry_rect ? Rect(root->geometry_rect) : Rect());
+				if (root->formal_title) {
+					arch->set_formal_name(root->formal_title);
+				}
+				add_element(arch);
+				Element* meta = metainfo_element;
+				arch->from_sm(sm, &meta);
+				if (meta) metainfo_element = static_cast<Comment*>(meta);
+				continue;
+			}
+			CYB_ASSERT(root->type == cybNodeSM);
 			StateMachine* new_sm;
 			if (root->title) {
 				new_sm = new_state_machine(root->id, root->title, root->geometry_rect);
@@ -4029,6 +4748,22 @@ void Document::decode(const String& buffer,
 					  bool skip_meta_format,
 					  bool strict)
 {
+	decode(buffer, format, format_str, gf, reconstruct, reconstruct_sm, skip_empty_events, simplify_ids,
+		   skip_meta_format, strict, false);
+}
+
+void Document::decode(const String& buffer,
+					  DocumentFormat& format,
+					  String& format_str,
+					  DocumentGeometryFormat gf,
+					  bool reconstruct,
+					  bool reconstruct_sm,
+					  bool skip_empty_events,
+					  bool simplify_ids,
+					  bool skip_meta_format,
+					  bool strict,
+					  bool architecture)
+{
 	int flags = 0;
 
 	switch(gf) {
@@ -4075,6 +4810,9 @@ void Document::decode(const String& buffer,
 	if (strict) {
 		flags |= CYBERIADA_FLAG_STRICT;
 	}
+	if (architecture) {
+		flags |= CYBERIADA_FLAG_ARCHITECTURE;
+	}
 	
 	if (buffer.length() == 0) {
 		throw ParametersException("Empty buffer to decode");
@@ -4089,6 +4827,11 @@ void Document::decode(const String& buffer,
 									   CyberiadaXMLFormat(format), flags);
 	if (res != CYBERIADA_NO_ERROR) {
 		cyberiada_cleanup_sm_document(&doc);
+		// a program reading state machines never takes an architecture for one
+		if (res == CYBERIADA_FORMAT_ERROR && !architecture && buffer.find(CYBERIADA_ARCH_FORMAT) != String::npos) {
+			throw CybMLException(String("An architecture document (") + CYBERIADA_ARCH_FORMAT +
+								 ") is read with the architecture option");
+		}
 		CYB_CHECK_RESULT(res);
 	}
 
@@ -4111,8 +4854,7 @@ void Document::decode(const String& buffer,
 
 void Document::update_metainfo_element()
 {
-	StateMachineList sms = get_state_machines();
-	if (sms.size() == 0) {
+	if (children.empty()) {
 		return ;
 	}
 	String new_meta_comment;
@@ -4127,9 +4869,10 @@ void Document::update_metainfo_element()
 	if (metainfo_element) {
 		metainfo_element->set_body(new_meta_comment);
 	} else {
-		StateMachine* sm = *(sms.begin()); // first SM
-		if (sm->has_children()) {
-			Element* first = sm->first_element();
+		// the first SM or the architecture
+		ElementCollection* top = static_cast<ElementCollection*>(children.front());
+		if (top->has_children()) {
+			Element* first = top->first_element();
 			if (first->get_type() == elementFormalComment &&
 				first->has_name() &&
 				first->get_name() == META_NODE_NAME) {
@@ -4153,10 +4896,15 @@ CyberiadaMetainformation* Document::export_meta() const
 	// cyberiada_new_meta() allocates the default version string
 	if (meta_info->standard_version) {
 		free(meta_info->standard_version);
+		meta_info->standard_version = NULL;
+		meta_info->standard_version_len = 0;
 	}
-	cyberiada_copy_string(&(meta_info->standard_version),
-						  &(meta_info->standard_version_len),
-						  metainfo.standard_version.c_str());
+	// an architecture has no standard version
+	if (!is_architecture()) {
+		cyberiada_copy_string(&(meta_info->standard_version),
+							  &(meta_info->standard_version_len),
+							  metainfo.standard_version.c_str());
+	}
 
 	CyberiadaMetaStringList* last = NULL;	
 	
@@ -4206,7 +4954,8 @@ void Document::to_document(CyberiadaDocument* doc) const
 	}
 
 	ConstStateMachineList state_machines = get_state_machines();
-	if (state_machines.empty()) {
+	bool arch = is_architecture();
+	if (state_machines.empty() && !arch) {
 		cyberiada_cleanup_sm_document(doc);
 		throw ParametersException("At least one state machine required");
 	}
@@ -4215,6 +4964,23 @@ void Document::to_document(CyberiadaDocument* doc) const
 		
 		doc->meta_info = export_meta();
 
+		if (arch) {
+			// the format makes it an architecture for the C library
+			cyberiada_copy_string(&(doc->format), &(doc->format_len), CYBERIADA_ARCH_FORMAT);
+			for (ElementList::const_iterator i = children.begin(); i != children.end(); i++) {
+				if ((*i)->get_type() != elementArchitecture) {
+					continue;
+				}
+				CyberiadaSM* new_sm = static_cast<const Architecture*>(*i)->to_sm();
+				if (doc->state_machines) {
+					CyberiadaSM* sm = doc->state_machines;
+					while(sm->next) sm = sm->next;
+					sm->next = new_sm;
+				} else {
+					doc->state_machines = new_sm;
+				}
+			}
+		}
 		for (ConstStateMachineList::const_iterator i = state_machines.begin(); i != state_machines.end(); i++) {
 			const StateMachine* orig_sm = *i;
 			CYB_ASSERT(orig_sm);
@@ -4253,8 +5019,11 @@ void Document::encode(String& res_buffer, DocumentFormat f, bool round,
 	char* buffer = NULL;
 	size_t buffer_size;
 	
+	bool arch = is_architecture();
 	if (f == formatDetect) {
 		throw ParametersException("Bad save format " + std::to_string(f));
+	} else if (arch && f != formatCyberiada10) {
+		throw ParametersException("An architecture is written only in the Cyberiada-GraphML format");
 	} else if (is_legacy_yed_format(f)) {
 		if (children_count() != 1) {
 			throw ParametersException("Legacy Berloga-YED format supports single-SM documents only");
@@ -4267,7 +5036,7 @@ void Document::encode(String& res_buffer, DocumentFormat f, bool round,
 	cyberiada_init_sm_document(&doc);
 	to_document(&doc);
 
-	if (f == formatCyberiada10 || f == formatLapki) {
+	if (!arch && (f == formatCyberiada10 || f == formatLapki)) {
 		cyberiada_copy_string(&(doc.format), &(doc.format_len),
 							  DEFAULT_GRAPHML_FORMAT.c_str());
 	}
@@ -4281,13 +5050,14 @@ void Document::encode(String& res_buffer, DocumentFormat f, bool round,
 		if (round) {
 			flags |= CYBERIADA_FLAG_ROUND_GEOMETRY;
 		}
-		if (check_initial) {
+		// the state machine options do not apply to an architecture
+		if (check_initial && !arch) {
 			flags |= CYBERIADA_FLAG_CHECK_INITIAL;
 		}
-		if (strict_actions) {
+		if (strict_actions && !arch) {
 			flags |= CYBERIADA_FLAG_STRICT_ACTION_ENTRIES;
 		}
-		if (skip_empty_behavior) {
+		if (skip_empty_behavior && !arch) {
 			flags |= CYBERIADA_FLAG_SKIP_EMPTY_BEHAVIOR;
 		}
 	}
@@ -4309,6 +5079,10 @@ ConstStateMachineList Document::get_state_machines() const
 {
 	ConstStateMachineList result;
 	for (ElementList::const_iterator i = children.begin(); i != children.end(); i++) {
+		// the root of an architecture is no state machine
+		if ((*i)->get_type() == elementArchitecture) {
+			continue;
+		}
 		CYB_ASSERT2((*i)->get_type() == elementSM, "Bad element type " + std::to_string(int((*i)->get_type())));
 		result.push_back(static_cast<const StateMachine*>(*i));
 	}
@@ -4319,6 +5093,9 @@ StateMachineList Document::get_state_machines()
 {
 	StateMachineList result;
 	for (ElementList::const_iterator i = children.begin(); i != children.end(); i++) {
+		if ((*i)->get_type() == elementArchitecture) {
+			continue;
+		}
 		CYB_ASSERT2((*i)->get_type() == elementSM, "Bad element type " + std::to_string(int((*i)->get_type())));
 		result.push_back(static_cast<StateMachine*>(*i));
 	}
@@ -4422,7 +5199,8 @@ ID Document::generate_vertex_id(const Element* p) const
 	size_t id_num = 0;
 	ID result;
 	String base_name;
-	if (p != NULL && p->get_type() != elementRoot && p->get_type() != elementSM) {
+	if (p != NULL && p->get_type() != elementRoot && p->get_type() != elementSM &&
+		p->get_type() != elementArchitecture) {
 		base_name = p->get_id();
 	}
 	do {
@@ -4567,7 +5345,10 @@ void Document::reconstruct_geometry(bool reconstruct_sm, LayoutRouting routing)
 
 	CyberiadaLayoutOptions options = layout_options(routing);
 	int res = cyberiada_reconstruct_document_geometry_with(&doc, int(reconstruct_sm), &options);
-	CYB_CHECK_RESULT(res);
+	if (res != CYBERIADA_NO_ERROR) {
+		cyberiada_cleanup_sm_document(&doc);
+		CYB_CHECK_RESULT(res);
+	}
 
 	update_from_document(geometry_format, &doc);
 	
@@ -4593,7 +5374,10 @@ void Document::update_geometry(bool reconstruct_sm, LayoutRouting routing)
 
 	CyberiadaLayoutOptions options = layout_options(routing);
 	int res = cyberiada_update_document_geometry_with(&doc, int(reconstruct_sm), &options);
-	CYB_CHECK_RESULT(res);
+	if (res != CYBERIADA_NO_ERROR) {
+		cyberiada_cleanup_sm_document(&doc);
+		CYB_CHECK_RESULT(res);
+	}
 
 	update_from_document(geometry_format, &doc);
 
@@ -4619,7 +5403,10 @@ void Document::arrange_geometry(bool reconstruct_sm, LayoutRouting routing)
 
 	CyberiadaLayoutOptions options = layout_options(routing);
 	int res = cyberiada_arrange_document_geometry_with(&doc, int(reconstruct_sm), &options);
-	CYB_CHECK_RESULT(res);
+	if (res != CYBERIADA_NO_ERROR) {
+		cyberiada_cleanup_sm_document(&doc);
+		CYB_CHECK_RESULT(res);
+	}
 
 	update_from_document(geometry_format, &doc);
 
@@ -4679,7 +5466,7 @@ void LocalDocument::reset()
 String LocalDocument::get_file_format_str() const
 {
 	if (file_format == formatCyberiada10) {
-		return DEFAULT_GRAPHML_FORMAT;
+		return is_architecture() ? String(CYBERIADA_ARCH_FORMAT) : DEFAULT_GRAPHML_FORMAT;
 	} else if (file_format == formatLegacyYEDOstranna) {
 		return DEFAULT_YED_FORMAT_OSTRANNA;
 	} else if (file_format == formatLegacyYEDBerloga16) {
@@ -4741,6 +5528,20 @@ void LocalDocument::open(const String& path,
 						 bool skip_meta_format,
 						 bool strict)
 {
+	open(path, f, gf, reconstruct, reconstruct_sm, skip_empty_events, simplify_ids, skip_meta_format, strict, false);
+}
+
+void LocalDocument::open(const String& path,
+						 DocumentFormat f,
+						 DocumentGeometryFormat gf,
+						 bool reconstruct,
+						 bool reconstruct_sm,
+						 bool skip_empty_events,
+						 bool simplify_ids,
+						 bool skip_meta_format,
+						 bool strict,
+						 bool architecture)
+{
 	FILE* file = open_utf8_file(path, "rb");
 	if (!file) {
 		throw FileException("Cannot open file " + path);
@@ -4763,7 +5564,7 @@ void LocalDocument::open(const String& path,
 	reset();	
 	file_format = f;
 	decode(content, file_format, file_format_str, gf, reconstruct, reconstruct_sm, skip_empty_events, simplify_ids,
-		   skip_meta_format, strict);
+		   skip_meta_format, strict, architecture);
 	file_path = path;
 }
 

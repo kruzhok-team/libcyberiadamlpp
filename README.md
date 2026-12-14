@@ -4,7 +4,7 @@ The C++ library for processing CyberiadaML - the version of GraphML for storing 
 used by the Cyberiada Project, the Berloga Project games and the Orbita Simulator. 
 
 This is C++ wrapper interface to the libcyberiadaml C library. The class model and the
-architecture documents (specified): `docs/API.md`; the reference of every call is the header
+architecture documents: `docs/API.md`; the reference of every call is the header
 `cyberiadamlpp.h`.
 
 The code is distributed under the Lesser GNU Public License (version 3), the documentation -- under

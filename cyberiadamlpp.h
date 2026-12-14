@@ -61,7 +61,14 @@ namespace Cyberiada {
 		elementDeepHistory,          // deep history pseudostate
 		elementSubmachineState,      // state with a nested (referenced) machine
 		elementEntryPoint,           // entry point pseudostate
-		elementExitPoint             // exit point pseudostate
+		elementExitPoint,            // exit point pseudostate
+		// the architecture documents (EXT-ARCH)
+		elementArchitecture,         // the implicit root of an architecture
+		elementArchElement,          // an element of an architecture
+		elementPort,                 // a port of an element
+		elementJunction,             // a junction of the connections
+		elementLevel,                // a level of an architecture
+		elementConnection            // a connection of ports and junctions
 	};
 
 	enum TransitionType {
@@ -850,14 +857,16 @@ namespace Cyberiada {
 		diffPropagation = CYBERIADA_DIFF_FLAG_PROPAGATION,
 		diffSubject = CYBERIADA_DIFF_FLAG_SUBJECT,
 		diffMeta = CYBERIADA_DIFF_FLAG_META,
-		diffElements = CYBERIADA_DIFF_FLAG_ELEMENTS
+		diffElements = CYBERIADA_DIFF_FLAG_ELEMENTS,
+		diffRecords = CYBERIADA_DIFF_FLAG_RECORDS          // the records of an architecture element
 	} DiffFlag;
 	typedef unsigned int DiffFlags;
 
 	typedef enum {
 		diffKindNode = 0,                  // a state, a pseudostate, a region, a comment
 		diffKindTransition,
-		diffKindCommentLink                // the link of a comment to its subject
+		diffKindCommentLink,               // the link of a comment to its subject
+		diffKindConnection                 // a connection of an architecture
 	} DiffElementKind;
 
 	struct DiffOptions {
@@ -958,6 +967,193 @@ namespace Cyberiada {
 	typedef std::vector<const StateMachine*> ConstStateMachineList;	
 
 // -----------------------------------------------------------------------------
+// Architecture documents (EXT-ARCH, the Cyberiada-GraphML-Architecture-1.0 dialect)
+// -----------------------------------------------------------------------------
+
+	// a name/ value record of an element, a level or a connection; a nameless
+	// chunk of a draft keeps the empty name
+	struct Record {
+		String name;
+		String value;
+	};
+	typedef std::vector<Record> Records;
+
+	// the records in the document order, the names no library knows included
+	class RecordHolder {
+	public:
+		const Records&         get_records() const { return records; }
+		void                   set_records(const Records& r) { records = r; }
+		bool                   has_record(const String& name) const;
+		// NotFoundException for a missing name
+		const String&          get_record(const String& name) const;
+		// the value in place, or a new record appended
+		void                   set_record(const String& name, const String& value);
+		// NotFoundException for a missing name
+		void                   remove_record(const String& name);
+
+	protected:
+		// the value or an empty string
+		const String&          record_value(const String& name) const;
+		std::ostream&          dump_records(std::ostream& os) const;
+
+		Records                records;
+	};
+
+	// a port of an element: a point on its border, named by its pin
+	class Port: public Vertex {
+	public:
+		Port(Element* parent, const ID& id, const Point& p = Point(), const Color& color = Color());
+		Port(Element* parent, const ID& id, const Name& name, const Point& p = Point(),
+			 const Color& color = Color());
+
+		Element*               copy(Element* parent) const override;
+	};
+
+	// a junction joining the connections into one net
+	class Junction: public Vertex {
+	public:
+		Junction(Element* parent, const ID& id, const Point& p = Point(), const Color& color = Color());
+		Junction(Element* parent, const ID& id, const Name& name, const Point& p = Point(),
+				 const Color& color = Color());
+
+		Element*               copy(Element* parent) const override;
+	};
+
+	// an element: the name is its id in the code, type/ is the first record
+	class ArchElement: public ElementCollection, public RecordHolder {
+	public:
+		ArchElement(Element* parent, const ID& id, const Name& name,
+					const Rect& r = Rect(), const Color& color = Color());
+		ArchElement(const ArchElement& e);
+
+		// type/, name/ (the human name) and run/ (the program of a board), empty if absent
+		const String&          get_element_type() const { return record_value(CYBERIADA_ARCH_RECORD_TYPE); }
+		const String&          get_title() const { return record_value(CYBERIADA_ARCH_RECORD_NAME); }
+		const String&          get_run() const { return record_value(CYBERIADA_ARCH_RECORD_RUN); }
+
+		std::vector<const Port*> get_ports() const;
+		std::vector<Port*>     get_ports();
+
+		CyberiadaNode*         to_node() const override;
+		Element*               copy(Element* parent) const override;
+
+	protected:
+		std::ostream&          dump(std::ostream& os) const override;
+	};
+
+	// a level: level/ (its kind) is the first record, time/ its time scale
+	class Level: public ElementCollection, public RecordHolder {
+	public:
+		Level(Element* parent, const ID& id, const Name& name,
+			  const Rect& r = Rect(), const Color& color = Color());
+		Level(const Level& l);
+
+		// level/ and time/, empty if absent
+		const String&          get_level_kind() const { return record_value(CYBERIADA_ARCH_RECORD_LEVEL); }
+		const String&          get_time() const { return record_value(CYBERIADA_ARCH_RECORD_TIME); }
+
+		CyberiadaNode*         to_node() const override;
+		Element*               copy(Element* parent) const override;
+
+	protected:
+		std::ostream&          dump(std::ostream& os) const override;
+	};
+
+	// a connection of two ports or junctions, with the geometry of a transition
+	class Connection: public Element, public RecordHolder {
+	public:
+		Connection(Element* parent, const ID& id, const ID& source, const ID& target,
+				   const Polyline& pl = Polyline(), const Point& sp = Point(), const Point& tp = Point(),
+				   const Point& label_point = Point(), const Rect& label_rect = Rect(),
+				   const Color& color = Color());
+
+		const ID&              source_element_id() const { return source_id; }
+		const ID&              target_element_id() const { return target_id; }
+		// label/, empty if absent
+		const String&          get_label() const { return record_value(CYBERIADA_ARCH_RECORD_LABEL); }
+
+		bool                   has_geometry() const override { return (source_point.valid ||
+																	   target_point.valid ||
+																	   label_point.valid ||
+																	   label_rect.valid ||
+																	   has_polyline()); }
+		bool                   has_point_geometry() const override { return false; }
+		bool                   has_rect_geometry() const override { return false; }
+		bool                   has_polyline() const { return !polyline.empty(); }
+		bool                   has_geometry_source_point() const { return source_point.valid; }
+		bool                   has_geometry_target_point() const { return target_point.valid; }
+		bool                   has_geometry_label_point() const { return label_point.valid; }
+		bool                   has_geometry_label_rect() const { return label_rect.valid; }
+		const Polyline&        get_geometry_polyline() const { return polyline; }
+		const Point&           get_source_point() const { return source_point; }
+		const Point&           get_target_point() const { return target_point; }
+		const Point&           get_label_point() const { return label_point; }
+		const Rect&            get_label_rect() const { return label_rect; }
+		Rect                   get_bound_rect(const Document& d) const override;
+		void                   update(const Point& source, const Point& target);
+		void                   update(const Polyline& pl);
+		void                   update(const ID& source, const ID& target);
+		// the label position or box; an invalid one clears it (auto-placement)
+		void                   update_label(const Point& label_point);
+		void                   update_label(const Rect& label_rect);
+		void                   clean_geometry() override;
+		void                   round_geometry() override;
+
+		bool                   has_color() const { return !color.empty(); }
+		const Color&           get_color() const { return color; }
+		void                   set_color(const Color& c) { color = c; }
+
+		CyberiadaEdge*         to_edge() const;
+		Element*               copy(Element* parent) const override;
+
+	protected:
+		std::ostream&          dump(std::ostream& os) const override;
+
+	private:
+		ID                     source_id;
+		ID                     target_id;
+		Point                  source_point;
+		Point                  target_point;
+		Point                  label_point;
+		Rect                   label_rect;
+		Polyline               polyline;
+		Color                  color;
+	};
+
+	// the implicit root of an architecture: the elements, junctions, levels and
+	// comments in the document order, then the connections
+	class Architecture: public ElementCollection {
+	public:
+		Architecture(Element* parent, const ID& id, const Name& name = "", const Rect& r = Rect());
+		Architecture(const Architecture& a);
+
+		std::vector<const Comment*>    get_comments() const;
+		std::vector<Comment*>          get_comments();
+		std::vector<const Connection*> get_connections() const;
+		std::vector<Connection*>       get_connections();
+
+		Rect                           get_bound_rect(const Document& d) const override;
+
+		void                           from_sm(const CyberiadaSM* sm, Element** metainfo_element = NULL);
+		CyberiadaSM*                   to_sm() const;
+
+		Element*                       copy(Element* parent) const override;
+
+	protected:
+		void                           import_edges(CyberiadaEdge* edges);
+		std::ostream&                  dump(std::ostream& os) const override;
+	};
+
+	// an EXT-ARCH violation of an architecture document
+	struct ArchFinding {
+		String requirement;   // the testing spec row, "CGML-ARCH-5.1-1"
+		String rule;          // the dialect rule, "ARCH-5"
+		ID     element;       // the node or the edge, empty for the document
+		String message;
+	};
+	typedef std::vector<ArchFinding> ArchFindingList;
+
+// -----------------------------------------------------------------------------
 // Cyberiada-GraphML document
 // -----------------------------------------------------------------------------
 	
@@ -1023,11 +1219,15 @@ namespace Cyberiada {
 		case elementInitial: case elementFinal: case elementTerminate:
 		case elementShallowHistory: case elementDeepHistory:
 		case elementEntryPoint: case elementExitPoint:
+		case elementPort: case elementJunction:
 			return static_cast<const Vertex*>(e)->has_color();
 		case elementTransition:
 			return static_cast<const Transition*>(e)->has_color();
+		case elementConnection:
+			return static_cast<const Connection*>(e)->has_color();
 		case elementSM: case elementSimpleState: case elementCompositeState:
 		case elementSubmachineState:
+		case elementArchitecture: case elementArchElement: case elementLevel:
 			return static_cast<const ElementCollection*>(e)->has_color();
 		default:
 			return false;
@@ -1044,9 +1244,12 @@ namespace Cyberiada {
 		case elementInitial: case elementFinal: case elementTerminate:
 		case elementShallowHistory: case elementDeepHistory:
 		case elementEntryPoint: case elementExitPoint:
+		case elementPort: case elementJunction:
 			return static_cast<const Vertex*>(e)->get_color();
 		case elementTransition:
 			return static_cast<const Transition*>(e)->get_color();
+		case elementConnection:
+			return static_cast<const Connection*>(e)->get_color();
 		default:
 			return static_cast<const ElementCollection*>(e)->get_color();
 		}
@@ -1062,11 +1265,15 @@ namespace Cyberiada {
 		case elementInitial: case elementFinal: case elementTerminate:
 		case elementShallowHistory: case elementDeepHistory:
 		case elementEntryPoint: case elementExitPoint:
+		case elementPort: case elementJunction:
 			static_cast<Vertex*>(e)->set_color(c); return true;
 		case elementTransition:
 			static_cast<Transition*>(e)->set_color(c); return true;
+		case elementConnection:
+			static_cast<Connection*>(e)->set_color(c); return true;
 		case elementSM: case elementSimpleState: case elementCompositeState:
 		case elementSubmachineState:
+		case elementArchitecture: case elementArchElement: case elementLevel:
 			static_cast<ElementCollection*>(e)->set_color(c); return true;
 		default:
 			return false;
@@ -1178,6 +1385,24 @@ namespace Cyberiada {
 															  const String& fragment = String());
 		void                           update_metainfo_element();
 		bool                           update_metainfo_from_comment(const String& new_body);
+
+		// the architecture documents (EXT-ARCH): an empty architecture with its CGML_META
+		void                           reset_architecture(const Name& name, const String& platform);
+		// the parent of an element or a junction is the architecture or a level; the id
+		// is the element name, the type its first record
+		ArchElement*                   new_arch_element(ElementCollection* parent, const Name& id,
+														const String& type, const Rect& r = Rect(),
+														const Color& color = Color());
+		// the port id is <element id>:<name>
+		Port*                          new_port(ArchElement* element, const Name& name,
+												const Point& p = Point());
+		Junction*                      new_junction(ElementCollection* parent, const Point& p = Point());
+		Level*                         new_level(Architecture* arch, const Name& name, const String& kind,
+												 const Rect& r = Rect());
+		// the ends are ports or junctions
+		Connection*                    new_connection(Architecture* arch, Element* source, Element* target,
+													  const Polyline& pl = Polyline(),
+													  const Point& sp = Point(), const Point& tp = Point());
 		
 		void                           decode(const String& buffer,
 											  DocumentFormat& format,
@@ -1189,6 +1414,18 @@ namespace Cyberiada {
 											  bool simplify_ids = false,
 											  bool skip_meta_format = false,
 											  bool strict = false);
+		// architecture: read an architecture document too (an overload for the ABI)
+		void                           decode(const String& buffer,
+											  DocumentFormat& format,
+											  String& format_str,
+											  DocumentGeometryFormat gf,
+											  bool reconstruct,
+											  bool reconstruct_sm,
+											  bool skip_empty_events,
+											  bool simplify_ids,
+											  bool skip_meta_format,
+											  bool strict,
+											  bool architecture);
 		void                           encode(String& buffer,
 											  DocumentFormat f = formatCyberiada10,
 											  bool round = false,
@@ -1211,6 +1448,13 @@ namespace Cyberiada {
 		// every EXT-FA violation of a type/ fa document, whatever the strictness it was read
 		// with; empty for a compliant automaton and for another document
 		FAFindingList                  check_fa() const;
+		// the EXT-ARCH extension: a document of the architecture dialect
+		bool                           is_architecture() const;
+		const Architecture*            get_architecture() const;
+		Architecture*                  get_architecture();
+		// every EXT-ARCH violation of an architecture, whatever the strictness it was read
+		// with; empty for a compliant architecture and for a state machine document
+		ArchFindingList                check_arch() const;
 		// the revision diff from this document to `d`; with the geometry option
 		// both are compared in the Cyberiada 1.0 coordinates (left-top)
 		DocumentDiff                   diff(const Document& d) const;
@@ -1259,6 +1503,8 @@ namespace Cyberiada {
 
 		void                           check_nonempty_string(const String& s) const;
 		void                           check_parent_element(const Element* parent) const;
+		void                           check_arch_parent(const Element* parent) const;
+		void                           check_connection_end(const Element* element) const;
 		void                           check_id_uniqueness(const ID& id) const;
 		void                           check_single_initial(const ElementCollection* parent) const;
 		void                           check_single_history(const ElementCollection* parent, ElementType history_type) const;
@@ -1296,6 +1542,17 @@ namespace Cyberiada {
 											bool simplify_ids = false,
 											bool skip_meta_format = false,
 											bool strict = false);
+		// architecture: read an architecture document too (an overload for the ABI)
+		void                           open(const String& path,
+											DocumentFormat f,
+											DocumentGeometryFormat gf,
+											bool reconstruct,
+											bool reconstruct_sm,
+											bool skip_empty_events,
+											bool simplify_ids,
+											bool skip_meta_format,
+											bool strict,
+											bool architecture);
 		void                           save(bool round = false,
 											bool skip_geometry = false,
 											bool check_initial = false,
@@ -1391,6 +1648,13 @@ namespace Cyberiada {
 	class FAException: public FormatException {
 	public:
 		FAException(const String& msg = "", const String& e = "FA Exception"):
+			FormatException(msg, e) {}
+	};
+// -----------------------------------------------------------------------------
+	// an architecture document breaking the EXT-ARCH rules, read in the strict mode
+	class ArchException: public FormatException {
+	public:
+		ArchException(const String& msg = "", const String& e = "Architecture Exception"):
 			FormatException(msg, e) {}
 	};
 // -----------------------------------------------------------------------------

@@ -1,8 +1,8 @@
 # The Cyberiada State Machine C++ Library API
 
 The API is the installed header `cyberiada/cyberiadamlpp.h`, namespace `Cyberiada`; its
-comments are the reference of every call. This document gives the class model and, specified,
-not implemented yet, the architecture documents.
+comments are the reference of every call. This document gives the class model and the
+architecture documents.
 
 ## The class model
 
@@ -16,19 +16,19 @@ not implemented yet, the architecture documents.
  │   │   ├── HistoryPseudostate                 shallow, deep
  │   │   └── ConnectionPoint                    entry, exit
  │   ├── FinalState
- │   ├── Port                  (specified) a port of an ArchElement
- │   └── Junction              (specified)
+ │   ├── Port                  a port of an ArchElement
+ │   └── Junction
  ├── ElementCollection         the children
  │   ├── State
  │   │   └── SubmachineState
  │   ├── StateMachine          the transitions, the isomorphism check, the diff
- │   ├── Architecture          (specified) the implicit root of an architecture
- │   ├── ArchElement           (specified) an element: records, ports
- │   ├── Level                 (specified) a level: records, elements, junctions
+ │   ├── Architecture          the implicit root of an architecture
+ │   ├── ArchElement           an element: records, ports
+ │   ├── Level                 a level: records, elements, junctions
  │   └── Document              metainformation, the factory, read/write, the checks
  │       └── LocalDocument     a file: open, save, save_as
  ├── Transition                source, target, action, the edge geometry
- └── Connection                (specified) port|junction to port|junction, records
+ └── Connection                port|junction to port|junction, records
 
  Exception
  ├── FileException
@@ -38,7 +38,7 @@ not implemented yet, the architecture documents.
  │   │   └── ActionException
  │   ├── MetainformationException
  │   ├── FAException
- │   └── ArchException         (specified)
+ │   └── ArchException
  ├── ParametersException
  │   └── NotFoundException
  ├── AssertException
@@ -50,7 +50,7 @@ diff goes through the C library.
 
 ## Architecture documents
 
-Specified. A document of the dialect `Cyberiada-GraphML-Architecture-1.0` (compat-tests
+A document of the dialect `Cyberiada-GraphML-Architecture-1.0` (compat-tests
 `docs/ARCH-extension.md`, the EXT-ARCH profile), on the C model of libcyberiadaml (its
 `docs/API.md`, Architecture documents). The classes map one to one onto the C nodes and edges:
 
@@ -65,33 +65,45 @@ Specified. A document of the dialect `Cyberiada-GraphML-Architecture-1.0` (compa
 | comments, comment links | `Comment`, `CommentSubject` | as now | |
 
 The element types are appended to `ElementType`, so the values of the others hold (the ABI).
-`ArchElement` is not `Element`: the base class of every element keeps the name.
+`ArchElement` is not `Element`: the base class of every element keeps the name. `ArchElement`,
+`Level` and `Connection` share the records of `RecordHolder`.
 
 ### Reading and writing
 
 ```cpp
-void LocalDocument::open(const String& path, ..., bool strict = false,
-                         bool architecture = false);
-void Document::decode(const String& buffer, ..., bool strict = false,
-                      bool architecture = false);
+void LocalDocument::open(const String& path, DocumentFormat f, DocumentGeometryFormat gf,
+                         bool reconstruct, bool reconstruct_sm, bool skip_empty_events,
+                         bool simplify_ids, bool skip_meta_format, bool strict,
+                         bool architecture);
+void Document::decode(const String& buffer, DocumentFormat& format, String& format_str,
+                      DocumentGeometryFormat gf, bool reconstruct, bool reconstruct_sm,
+                      bool skip_empty_events, bool simplify_ids, bool skip_meta_format,
+                      bool strict, bool architecture);
 bool Document::is_architecture() const;
+Architecture* Document::get_architecture();   // NULL for a state machine document
 ```
 
 The new last parameter asks for an architecture (`CYBERIADA_FLAG_ARCHITECTURE`); the old
-signatures stay as overloads for the ABI. Without it an architecture is a `FormatException`
+signatures with their defaults stay as overloads for the ABI. Without it an architecture is a `FormatException`
 naming it, so a program reading state machines never takes one for a machine; with it a state
 machine document reads as before. `save` and `save_as` write an architecture with
 `formatCyberiada10`; the yEd and the Lapki formats throw `ParametersException`. With `strict`
-a violation of the rules ARCH-1..8 throws `ArchException`.
+a violation of the rules ARCH-1..8 throws `ArchException`. The reconstruct, update and arrange
+calls throw `NotImplementedException`; `convert_geometry` works as on a state machine.
+
+A draft keeps what the classes hold: the formal names, the pseudostates and the misplaced ports,
+junctions and levels, the records as written (a nameless chunk under the empty name). A
+`dCollapsed` or a `dSubmachineState` of an element and the rect of a junction are not kept.
 
 ### The model
 
 ```
- Document (is_architecture)
-   meta(): name, platform
-   Architecture          get_architecture(); children in the document order
+ Document (is_architecture; get_state_machines() is empty)
+   meta(): name, platform; no standard version
+   Architecture          get_architecture(); children in the document order, get_comments(),
+                         get_connections()
      Comment             CGML_META, informal comments
-     ArchElement         get_name() = the id (ok), records, get_bound_rect, color
+     ArchElement         get_name() = the id (ok), records, get_bound_rect, color, get_ports()
        Port              get_name() = the port name, the point on the element's border
      Junction            the point
      Level               get_name(), kind (level/), time (time/), records, rect
@@ -105,12 +117,13 @@ typedef std::vector<Record> Records;
 
 // ArchElement, Level, Connection
 const Records& get_records() const;
+void           set_records(const Records& records);  // all of them, in order
 bool           has_record(const String& name) const;
 const String&  get_record(const String& name) const;  // NotFoundException
 void           set_record(const String& name, const String& value);  // in place or appended
-void           remove_record(const String& name);
+void           remove_record(const String& name);     // NotFoundException
 
-// ArchElement: the reserved records
+// ArchElement: the reserved records, empty if absent
 const String&  get_element_type() const;    // type/, the first record
 const String&  get_title() const;           // name/, the human name
 const String&  get_run() const;             // run/, the program allocated to a board
@@ -139,9 +152,12 @@ Connection*   Document::new_connection(Architecture* arch, Element* source, Elem
                                        const Point& sp = Point(), const Point& tp = Point());
 ```
 
-`reset_architecture` turns the document into an empty architecture with its `CGML_META`. The
-parent of an element or a junction is the `Architecture` or a `Level`; the ends of a
-connection are ports or junctions, otherwise `ParametersException`. The comments and the
+`reset_architecture` turns the document into an empty architecture (root `G`) with its
+`CGML_META`. The parent of an element or a junction is the `Architecture` or a `Level`; the ends
+of a connection are ports or junctions, otherwise `ParametersException`. The ids: the element
+name, `<element id>:<port name>` for a port, `<source>-<target>` for a connection, generated
+for a level and a junction. `new_state_machine` throws `ParametersException` on an
+architecture. The comments and the
 comment links are made by `new_comment` and `add_comment_to_element` with an
 `Architecture` or a `Level` as the parent.
 
@@ -161,6 +177,7 @@ ArchFindingList Document::check_arch() const;
 
 `check_arch` gives every EXT-ARCH violation whatever the strictness of the read, empty for a
 compliant architecture and for a state machine document. `Document::diff` takes two
-architectures: the elements, ports, junctions and levels as `diffKindNode`, the connections as
-`diffKindConnection` (appended), a change of the records as the flag
-`CYBERIADA_DIFF_FLAG_RECORDS`. The isomorphism check is a state machine's only.
+architectures, reported in `machines`: the elements, ports, junctions and levels as
+`diffKindNode`, the connections as `diffKindConnection` (appended), a change of the records as
+the flag `diffRecords` (`CYBERIADA_DIFF_FLAG_RECORDS`). The isomorphism check is a state
+machine's only.
