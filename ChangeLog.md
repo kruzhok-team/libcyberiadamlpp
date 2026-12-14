@@ -11,6 +11,8 @@ Added:
 
 Fixed:
 - a failed layout call frees its C document.
+- installed outside the system folders, the library loads the libcyberiadaml of its prefix, not
+  an older system copy (an install RUNPATH).
 
 ## Version 1.2.1
 

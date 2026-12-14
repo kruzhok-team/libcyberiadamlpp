@@ -83,6 +83,15 @@ target_link_directories(cyberiadamlpp PUBLIC $<BUILD_INTERFACE:${cyberiadaml_LIB
 # htgeom is linked by its absolute build-prefix path (build-only, kept off the
 # export for relocatability); it resolves the htree_* symbols at link time
 target_link_libraries(cyberiadamlpp PUBLIC "${cyberiadaml_LIBRARIES}" $<BUILD_INTERFACE:${HTGeom_LIBRARY}>)
+# installed from a prefix outside the system folders, the library loads the libcyberiadaml
+# of that prefix, not an older system copy; a system install gets no RUNPATH
+if(UNIX AND NOT APPLE)
+  get_filename_component(CYB_C_LIBDIR "${cyberiadaml_LIBRARY}" ABSOLUTE)
+  list(FIND CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES "${CYB_C_LIBDIR}" CYB_C_SYSTEM)
+  if(CYB_C_SYSTEM EQUAL -1)
+    set_target_properties(cyberiadamlpp PROPERTIES INSTALL_RPATH "${CYB_C_LIBDIR}")
+  endif()
+endif()
 
 add_executable(cyberiadapp main.cpp)
 target_include_directories(cyberiadapp PUBLIC
