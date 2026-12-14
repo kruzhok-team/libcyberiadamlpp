@@ -4723,17 +4723,20 @@ void Document::update_from_document(DocumentGeometryFormat gf, CyberiadaDocument
 		geometry_format = gf;
 	}
 
+	// a document read again into this object starts without the origin of the one it replaces
+	center_point = Point();
 	Rect r1 = Rect(doc->bounding_rect);
 	Rect r2 = get_bound_rect();
-	if (r1.almost_equal(r2)) {
-		center_point = Point(0.0, 0.0);
+	if (!r1.almost_equal(r2) && geometry_format == geometryFormatQt &&
+		std::fabs(r1.width - r2.width) < EQUAL_DIFF && std::fabs(r1.height - r2.height) < EQUAL_DIFF) {
+		// the same rect elsewhere: the union is in a frame of its own (a state machine border),
+		// keep the C-frame origin so the geometry does not shift
+		center_point = Point(r1.x, r1.y);
 	} else {
-		// the document bounding rect is derived and not serialized: a mismatch
-		// between the C bound and the recomputed union is an overhang the C bound
-		// misses (a transition label, a marker) - it is corrected here, never a
-		// reason to refuse the document. Keep the C-frame origin under Qt so the
-		// geometry does not shift; the recomputed union r2 is authoritative.
-		center_point = (geometry_format == geometryFormatQt) ? Point(r1.x, r1.y) : Point(0.0, 0.0);
+		// the document bounding rect is derived and not serialized: any other mismatch is an
+		// overhang the C bound misses (a transition label, a marker, a stored polyline) - the
+		// recomputed union r2 is authoritative, never a reason to refuse the document
+		center_point = Point(0.0, 0.0);
 	}
 }
 

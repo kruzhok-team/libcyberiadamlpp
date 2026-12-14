@@ -13,6 +13,9 @@ Fixed:
 - a failed layout call frees its C document.
 - installed outside the system folders, the library loads the libcyberiadaml of its prefix, not
   an older system copy (an install RUNPATH).
+- the document bounds under the Qt geometry: an overhang the C bound misses (a stored polyline,
+  a label) no longer doubles the bounding rect, and a document read again into the same object
+  forgets the origin of the one it replaces (test 78).
 
 ## Version 1.2.1
 
