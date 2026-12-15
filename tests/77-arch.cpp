@@ -174,6 +174,8 @@ int main(int, char** argv)
 		// the factory
 		LocalDocument built;
 		CYB_ASSERT(throws([&]() { built.reset_architecture("", "ArduinoUno"); }));
+		built.reset_architecture("Systems", "");
+		CYB_ASSERT(built.is_architecture() && built.meta().get_string("platform").empty() && built.check_arch().empty());
 		built.reset_architecture("Built", "ArduinoUno");
 		Architecture* root = built.get_architecture();
 		CYB_ASSERT(root && built.is_architecture());

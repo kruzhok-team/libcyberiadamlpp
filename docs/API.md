@@ -153,7 +153,7 @@ Connection*   Document::new_connection(Architecture* arch, Element* source, Elem
 ```
 
 `reset_architecture` turns the document into an empty architecture (root `G`) with its
-`CGML_META`. The parent of an element or a junction is the `Architecture` or a `Level`; the ends
+`CGML_META`; an empty platform leaves `platform/` out (an architecture of other systems). The parent of an element or a junction is the `Architecture` or a `Level`; the ends
 of a connection are ports or junctions, otherwise `ParametersException`. The ids: the element
 name, `<element id>:<port name>` for a port, `<source>-<target>` for a connection, generated
 for a level and a junction. `new_state_machine` throws `ParametersException` on an

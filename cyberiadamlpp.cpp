@@ -4167,7 +4167,6 @@ bool Document::update_metainfo_from_comment(const String&)
 void Document::reset_architecture(const Name& _name, const String& platform)
 {
 	check_nonempty_string(_name);
-	check_nonempty_string(platform);
 	reset();
 	// no standard version, no default orders: the parameters of a state machine
 	metainfo.standard_version = String();
@@ -4179,7 +4178,7 @@ void Document::reset_architecture(const Name& _name, const String& platform)
 	arch->add_element(metainfo_element);
 	Element::set_name(_name);
 	metainfo.set_string(CYBERIADA_META_NAME, _name);
-	metainfo.set_string(CYBERIADA_META_PLATFORM, platform);
+	if (!platform.empty()) metainfo.set_string(CYBERIADA_META_PLATFORM, platform);
 	update_metainfo_element();
 }
 

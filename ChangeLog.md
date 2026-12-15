@@ -8,6 +8,7 @@ Added:
   records, the `architecture` overloads of `open` and `decode`, the factory,
   `Document::check_arch`, `ArchException`, the diff flag `diffRecords` and the kind
   `diffKindConnection`.
+- `reset_architecture` takes an empty platform: an architecture of other systems.
 
 Fixed:
 - a failed layout call frees its C document.

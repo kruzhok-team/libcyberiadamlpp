@@ -1386,7 +1386,8 @@ namespace Cyberiada {
 		void                           update_metainfo_element();
 		bool                           update_metainfo_from_comment(const String& new_body);
 
-		// the architecture documents (EXT-ARCH): an empty architecture with its CGML_META
+		// the architecture documents (EXT-ARCH): an empty architecture with its CGML_META;
+		// an empty platform: an architecture of other systems
 		void                           reset_architecture(const Name& name, const String& platform);
 		// the parent of an element or a junction is the architecture or a level; the id
 		// is the element name, the type its first record
