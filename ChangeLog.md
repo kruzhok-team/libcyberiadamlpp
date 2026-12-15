@@ -11,6 +11,9 @@ Added:
 - `reset_architecture` takes an empty platform: an architecture of other systems.
 
 Fixed:
+- a new element of an architecture is kept before the connections in its collection, as the
+  writer serialises nodes then edges, so adding a block no longer reorders the document across a
+  save-reopen (`add_element` treated only a transition as an edge, not a connection).
 - a failed layout call frees its C document.
 - installed outside the system folders, the library loads the libcyberiadaml of its prefix, not
   an older system copy (an install RUNPATH).

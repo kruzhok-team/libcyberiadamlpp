@@ -1223,16 +1223,25 @@ int ElementCollection::element_index(const Element* e) const
 	return -1;
 }
 
+static bool is_edge_element(const Element* e)
+{
+	// the graphml edges, kept after the nodes: a transition and an architecture
+	// connection; the writer serialises the nodes then the edges, so the child
+	// order must match or a save-reopen reorders the collection
+	ElementType t = e->get_type();
+	return t == elementTransition || t == elementConnection;
+}
+
 void ElementCollection::add_element(Element* e)
 {
 	CYB_ASSERT(e);
 	CYB_ASSERT(e->get_parent() == this);
-	if (e->get_type() == elementTransition) {
+	if (is_edge_element(e)) {
 		children.push_back(e);
 	} else {
 		ElementList::iterator i;
 		for (i = children.begin(); i != children.end(); i++) {
-			if ((*i)->get_type() == elementTransition) {
+			if (is_edge_element(*i)) {
 				break;
 			}
 		}
