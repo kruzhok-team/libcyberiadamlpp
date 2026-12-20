@@ -1,6 +1,6 @@
 # libcyberiadamlpp project changelog
 
-## Version 1.2.2 (unreleased)
+## Version 1.2.2
 
 Added:
 - the architecture documents (`Cyberiada-GraphML-Architecture-1.0`, EXT-ARCH, libcyberiadaml
