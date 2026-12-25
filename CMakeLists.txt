@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(cyberiadamlpp VERSION 1.2.2)
+project(cyberiadamlpp VERSION 1.3.0)
 
 find_package(LibXml2 REQUIRED)
 if(NOT LibXml2_FOUND)
