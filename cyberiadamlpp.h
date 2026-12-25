@@ -68,7 +68,8 @@ namespace Cyberiada {
 		elementPort,                 // a port of an element
 		elementJunction,             // a junction of the connections
 		elementLevel,                // a level of an architecture
-		elementConnection            // a connection of ports and junctions
+		elementConnection,           // a connection of ports and junctions
+		elementRegion                // one of several regions of a state
 	};
 
 	enum TransitionType {
@@ -85,6 +86,7 @@ namespace Cyberiada {
 	const String QUALIFIED_NAME_SEPARATOR = "::";
 	const String ACTION_ENTRY_TRIGGER = "entry";
 	const String ACTION_EXIT_TRIGGER = "exit";
+	const String ACTION_DO_TRIGGER = "do";
 	const String REGION_NAME_SUFFIX = ":";
 
 	enum DocumentFormat {
@@ -409,6 +411,8 @@ namespace Cyberiada {
 	public:
 		ElementCollection(Element* parent, ElementType type, const ID& id,
 						  const Name& name, const Rect& rect = Rect(), const Color& color = Color());
+		// without a name
+		ElementCollection(Element* parent, ElementType type, const ID& id, const Rect& rect);
 		ElementCollection(const ElementCollection& ec);
 		virtual ~ElementCollection();
 
@@ -592,7 +596,8 @@ namespace Cyberiada {
 	typedef enum {
 		actionTransition = 0,
 		actionEntry,
-		actionExit
+		actionExit,
+		actionDo
 	} ActionType;
 
 	typedef String Event;
@@ -657,6 +662,20 @@ namespace Cyberiada {
 	std::ostream& operator<<(std::ostream& os, const Action& a);
 	
 // -----------------------------------------------------------------------------
+// Region (only a state with several regions has them)
+// -----------------------------------------------------------------------------
+	class Region: public ElementCollection {
+	public:
+		Region(Element* parent, const ID& id, const Rect& r = Rect());
+		Region(const Region& r);
+
+		Element*                   copy(Element* parent) const override;
+
+	protected:
+		std::ostream&              dump(std::ostream& os) const override;
+	};
+
+// -----------------------------------------------------------------------------
 // State
 // -----------------------------------------------------------------------------
 	class State: public ElementCollection {
@@ -673,8 +692,15 @@ namespace Cyberiada {
 
 		bool                       has_region_geometry() const { return region_rect.valid; }
 		const Rect&                get_region_geometry_rect() const { return region_rect; }
-		/* the region is dropped when the last child leaves */
+		/* the only region: dropped when the last child leaves, not used with several regions */
 		void                       update_region_geometry_rect(const Rect& r) { region_rect = r; }
+
+		/* several regions: the children are the regions only, the elements are inside them */
+		bool                       has_regions() const;
+		std::vector<const Region*> get_regions() const;
+		std::vector<Region*>       get_regions();
+		/* move the children and the region rect into the new region */
+		void                       move_to_region(Region* region);
 
 		bool                       is_collapsed() const { return collapsed; }
 		void                       set_collapsed(bool flag) { collapsed = flag; }
@@ -687,7 +713,7 @@ namespace Cyberiada {
 		std::vector<Action>&       get_actions() { return actions; }
 		void                       add_action(const Action& a);
 		/* replace the actions in order; every action is checked as by add_action
-		   first, so a refused list changes nothing; two entry (or exit) activities
+		   first, so a refused list changes nothing; two entry (exit, do) activities
 		   are joined into one on encode */
 		void                       set_actions(const std::vector<Action>& list);
 		void                       clear_actions() { actions.clear(); }
@@ -1289,6 +1315,14 @@ namespace Cyberiada {
 	};
 	typedef std::vector<FAFinding> FAFindingList;
 
+	// a broken constraint of the PRIMS standard (PNST 984)
+	struct SMFinding {
+		String clause;        // the clause of the standard, "7.6.5"
+		ID     element;       // the node or transition, empty for the document
+		String message;
+	};
+	typedef std::vector<SMFinding> SMFindingList;
+
 	class Document: public ElementCollection {
 	public: 
 		Document(DocumentGeometryFormat format = geometryFormatNone);
@@ -1303,6 +1337,10 @@ namespace Cyberiada {
 		State*                         new_state(ElementCollection* parent, const ID& id, const String& state_name,
 												 const Action& a = Action(), const Rect& r = Rect(),
 												 const Rect& region = Rect(), const Color& color = Color());
+		// another region of the state; the children of a state without regions are moved
+		// into a region of their own first
+		Region*                        new_region(State* state, const Rect& r = Rect());
+		Region*                        new_region(State* state, const ID& id, const Rect& r = Rect());
 		InitialPseudostate*            new_initial(ElementCollection* parent, const Point& p = Point(), const Color& color = Color());
 		InitialPseudostate*            new_initial(ElementCollection* parent, const Name& name, const Point& p = Point(), const Color& color = Color());
 		InitialPseudostate*            new_initial(ElementCollection* parent, const ID& id, const Name& name, const Point& p = Point(), const Color& color = Color());
@@ -1449,6 +1487,9 @@ namespace Cyberiada {
 		// every EXT-FA violation of a type/ fa document, whatever the strictness it was read
 		// with; empty for a compliant automaton and for another document
 		FAFindingList                  check_fa() const;
+		// the broken constraints of the PRIMS standard (PNST 984), no reader refuses them;
+		// empty for an architecture
+		SMFindingList                  check_sm() const;
 		// the EXT-ARCH extension: a document of the architecture dialect
 		bool                           is_architecture() const;
 		const Architecture*            get_architecture() const;
@@ -1498,6 +1539,7 @@ namespace Cyberiada {
 	private:
 		ID                             generate_sm_id() const;
 		ID                             generate_vertex_id(const Element* parent) const;
+		ID                             generate_region_id(const State* state, const ID& reserved = ID()) const;
 		ID                             generate_transition_id(const String& source_id, const String& target_id) const;
 		ID                             generate_subject_id(const Comment* comment, const String& target_id) const;
 		CyberiadaMetainformation*      export_meta() const;

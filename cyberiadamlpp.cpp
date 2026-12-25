@@ -69,6 +69,7 @@ namespace Cyberiada {
 	static const String VERTEX_ID_PREFIX = "n";
 	static const String SM_ID_PREFIX = "G";
 	static const String TRANTISION_ID_SEP = "-";
+	static const String REGION_ID_SEP = "-";
 	static const String TRANTISION_ID_NUM_SEP = "#"; 
 	static const std::string tab = "\t";
     static DocumentGeometryFormat DEFAULT_REAL_GEOMETRY_FORMAT = geometryFormatQt;
@@ -135,6 +136,9 @@ bool Element::has_qualified_name() const
 
 QualifiedName Element::qualified_name() const
 {
+	if (type == elementRegion) {
+		return parent->qualified_name();
+	}
 	if (is_root() || parent->is_root() || parent->parent->is_root()) {
 		return name;
 	} else {
@@ -144,6 +148,9 @@ QualifiedName Element::qualified_name() const
 
 QualifiedName Element::full_qualified_name() const
 {
+	if (type == elementRegion) {
+		return parent->full_qualified_name();
+	}
 	if (is_root()) {
 		return name;
 	} else {
@@ -187,6 +194,7 @@ CyberiadaNode* Element::to_node() const
 	case elementPort:           node->type = cybNodePort; break;
 	case elementJunction:       node->type = cybNodeJunction; break;
 	case elementLevel:          node->type = cybNodeLevel; break;
+	case elementRegion:         node->type = cybNodeRegion; break;
 	default:
 		std::cerr << id << " " << type << std::endl;
 		CYB_ASSERT(false);
@@ -235,6 +243,7 @@ std::ostream& Element::dump(std::ostream& os) const
 	case elementJunction:       type_str = "Junction"; break;
 	case elementLevel:          type_str = "Level"; break;
 	case elementConnection:     type_str = "Connection"; break;
+	case elementRegion:         type_str = "Region"; break;
 	default:
 		CYB_ASSERT(false);
 	}
@@ -616,6 +625,8 @@ std::ostream& Action::dump(std::ostream& os) const
 	if (type != actionTransition) {
 		if (type == actionEntry) {
 			os << ACTION_ENTRY_TRIGGER;
+		} else if (type == actionDo) {
+			os << ACTION_DO_TRIGGER;
 		} else {
 			CYB_ASSERT(type == actionExit);
 			os << ACTION_EXIT_TRIGGER;
@@ -1066,6 +1077,11 @@ CyberiadaNode* Vertex::to_node() const
 ElementCollection::ElementCollection(Element* _parent, ElementType _type, const ID& _id, const Name& _name,
 									 const Rect& rect, const Color& _color):
 	Element(_parent, _type, _id, _name), geometry_rect(rect), color(_color)
+{
+}
+
+ElementCollection::ElementCollection(Element* _parent, ElementType _type, const ID& _id, const Rect& rect):
+	Element(_parent, _type, _id), geometry_rect(rect)
 {
 }
 
@@ -1684,10 +1700,10 @@ void ElementCollection::import_nodes_recursively(CyberiadaNode* nodes, Element**
 									 " inside element with type " +
 									 std::to_string(t));
 			}
-			if (n->next) {
-				throw CybMLException("More than one region node for node " + get_id() + " are not supported");
+			if (nodes->next) {
+				element = new Region(this, n->id, rect);
 			}
-			// no new element actually			
+			// the only region has no element: its children are the children of the state
 			break;
 			
 		case cybNodeSimpleState:
@@ -1712,12 +1728,14 @@ void ElementCollection::import_nodes_recursively(CyberiadaNode* nodes, Element**
 						at = actionEntry;
 					} else if (a->type == cybActionExit) {
 						at = actionExit;
+					} else if (a->type == cybActionDo) {
+						at = actionDo;
 					} else {
 						throw CybMLException("Unsupported action type " + std::to_string(a->type));
 					}
 					if (a->guard && *(a->guard)) {
 						// guard is not empty
-						throw CybMLException("Guards are not allowed in entry/exit actions");
+						throw CybMLException("Guards are not allowed in entry/exit/do actions");
 					}
 					state->add_action(Action(at, a->behavior));
 				}
@@ -1869,6 +1887,7 @@ void ElementCollection::import_nodes_recursively(CyberiadaNode* nodes, Element**
 				if (t != elementSM &&
 					t != elementSimpleState &&
 					t != elementCompositeState &&
+					t != elementRegion &&
 					t != elementArchitecture &&
 					t != elementArchElement &&
 					t != elementLevel) {
@@ -1879,7 +1898,7 @@ void ElementCollection::import_nodes_recursively(CyberiadaNode* nodes, Element**
 				static_cast<ElementCollection*>(element)->import_nodes_recursively(n->children, metainfo_element);
 			}
 		} else {
-			// region node
+			// the only region
 			if (rect.valid) {
 				(static_cast<State*>(this))->update_region_geometry_rect(rect);
 			}
@@ -2119,6 +2138,35 @@ Element* FinalState::copy(Element* _parent) const
 }
 
 // -----------------------------------------------------------------------------
+// Region
+// -----------------------------------------------------------------------------
+
+Region::Region(Element* _parent, const ID& _id, const Rect& r):
+	ElementCollection(_parent, elementRegion, _id, r)
+{
+}
+
+Region::Region(const Region& r):
+	ElementCollection(r)
+{
+}
+
+Element* Region::copy(Element* _parent) const
+{
+	Region* r = new Region(*this);
+	r->update_parent(_parent);
+	return r;
+}
+
+std::ostream& Region::dump(std::ostream& os) const
+{
+	Element::dump(os);
+	ElementCollection::dump(os);
+	os << "}";
+	return os;
+}
+
+// -----------------------------------------------------------------------------
 // State
 // -----------------------------------------------------------------------------
 
@@ -2140,6 +2188,10 @@ State::State(const State& s):
 
 void State::add_element(Element* e)
 {
+	CYB_ASSERT(e);
+	if (has_children() && has_regions() != (e->get_type() == elementRegion)) {
+		throw ParametersException("The state " + get_id() + " cannot have both regions and other elements");
+	}
 	ElementCollection::add_element(e);
 	update_state_type();
 }
@@ -2162,7 +2214,7 @@ static void check_state_action(const Action& a)
 		throw ParametersException("Empty transition action is not allowed");
 	}
 	if (a.get_type() != actionTransition && a.has_guard()) {
-		throw ParametersException("Guards are not allowed for entry/exit activities");
+		throw ParametersException("Guards are not allowed for entry/exit/do activities");
 	}
 }
 
@@ -2186,6 +2238,49 @@ void State::remove_action(size_t index)
 		throw ParametersException("Bad state action index");
 	}
 	actions.erase(actions.begin() + index);
+}
+
+bool State::has_regions() const
+{
+	return has_children() && first_element()->get_type() == elementRegion;
+}
+
+std::vector<const Region*> State::get_regions() const
+{
+	std::vector<const Region*> result;
+	for (ElementList::const_iterator i = children.begin(); i != children.end(); i++) {
+		if ((*i)->get_type() == elementRegion) {
+			result.push_back(static_cast<const Region*>(*i));
+		}
+	}
+	return result;
+}
+
+std::vector<Region*> State::get_regions()
+{
+	std::vector<Region*> result;
+	for (ElementList::iterator i = children.begin(); i != children.end(); i++) {
+		if ((*i)->get_type() == elementRegion) {
+			result.push_back(static_cast<Region*>(*i));
+		}
+	}
+	return result;
+}
+
+void State::move_to_region(Region* region)
+{
+	CYB_ASSERT(region);
+	CYB_ASSERT(region->get_parent() == this);
+	CYB_ASSERT(!has_regions());
+	ElementList moved;
+	moved.swap(children);
+	for (ElementList::iterator i = moved.begin(); i != moved.end(); i++) {
+		(*i)->update_parent(region);
+		region->add_element(*i);
+	}
+	region->update_geometry(region_rect);
+	region_rect = Rect();
+	add_element(region);
 }
 
 std::vector<const State*> State::get_substates() const
@@ -2231,6 +2326,8 @@ static CyberiadaAction* to_action(const Action& a)
 			at = cybActionEntry;
 		} else if (a.get_type() == actionExit) {
 			at = cybActionExit;
+		} else if (a.get_type() == actionDo) {
+			at = cybActionDo;
 		} else {
 			CYB_ASSERT(a.get_type() == actionTransition);
 			at = cybActionTransition;
@@ -2256,6 +2353,8 @@ static CyberiadaAction* to_action(const std::vector<Action>& actions)
 				at = cybActionEntry;
 			} else if (a.get_type() == actionExit) {
 				at = cybActionExit;
+			} else if (a.get_type() == actionDo) {
+				at = cybActionDo;
 			} else {
 				CYB_ASSERT(a.get_type() == actionTransition);
 				at = cybActionTransition;
@@ -2314,7 +2413,7 @@ CyberiadaNode* State::to_node() const
 		node->collapsed_flag = 1;
 	}
 	
-	if (node->children) {
+	if (node->children && !has_regions()) {
 		std::string region_node_id = get_id() + REGION_NAME_SUFFIX;
 		CyberiadaNode* region_node = cyberiada_new_node(region_node_id.c_str());
 		region_node->type = cybNodeRegion;
@@ -2335,8 +2434,12 @@ CyberiadaNode* State::to_node() const
 Element* State::copy(Element* _parent) const
 {
 	State* s = new State(_parent, get_id(), get_name(), get_geometry_rect(), get_region_geometry_rect(), get_color());
+	if (has_formal_name()) {
+		s->set_formal_name(get_formal_name());
+	}
 	s->copy_elements(*this);
 	s->actions = actions;
+	s->collapsed = collapsed;
 	s->update_state_type();
 	return s;
 }
@@ -3646,6 +3749,33 @@ State* Document::new_state(ElementCollection* _parent, const ID& state_id, const
 	return state;
 }
 
+Region* Document::new_region(State* state, const Rect& r)
+{
+	return new_region(state, ID(), r);
+}
+
+Region* Document::new_region(State* state, const ID& _id, const Rect& r)
+{
+	if (!state) {
+		throw ParametersException("No parent element");
+	}
+	if (state->get_type() == elementSubmachineState) {
+		throw ParametersException("A submachine state has no regions");
+	}
+	if (!_id.empty()) {
+		check_id_uniqueness(_id);
+	}
+	if (state->has_children() && !state->has_regions()) {
+		// the given id is not in the document yet
+		ID first_id = generate_region_id(state, _id);
+		state->move_to_region(new Region(state, first_id));
+	}
+	Region* region = new Region(state, _id.empty() ? generate_region_id(state) : _id, r);
+	state->add_element(region);
+	check_geometry_update(r);
+	return region;
+}
+
 InitialPseudostate* Document::new_initial(ElementCollection* _parent, const Point& p, const Color& _color)
 {
 	check_parent_element(_parent);
@@ -4263,6 +4393,10 @@ void Document::check_parent_element(const Element* _parent) const
 	if (!_parent) {
 		throw ParametersException("No parent element");
 	}
+	const State* state = dynamic_cast<const State*>(_parent);
+	if (state && state->has_regions()) {
+		throw ParametersException("The parent state has regions, the parent should be one of them");
+	}
 }
 
 void Document::check_arch_parent(const Element* _parent) const
@@ -4312,7 +4446,7 @@ void Document::check_single_history(const ElementCollection* _parent, ElementTyp
 void Document::check_transition_action(const Action& action) const
 {
 	if (action.get_type() != actionTransition) {
-		throw ParametersException("Transitions cannot contain entry/exit activities");
+		throw ParametersException("Transitions cannot contain entry/exit/do activities");
 	}
 }
 
@@ -4323,6 +4457,7 @@ void Document::check_transition_source(const Element* element) const
 	}
 	if (element->get_type() == elementRoot || 
 		element->get_type() == elementSM ||
+		element->get_type() == elementRegion ||
 		element->get_type() == elementComment ||
 		element->get_type() == elementFormalComment ||
 		element->get_type() == elementFinal ||
@@ -4339,6 +4474,7 @@ void Document::check_transition_target(const Element* element) const
 	}
 	if (element->get_type() == elementRoot || 
 		element->get_type() == elementSM ||
+		element->get_type() == elementRegion ||
 		element->get_type() == elementComment ||
 		element->get_type() == elementFormalComment ||
 		element->get_type() == elementInitial ||
@@ -4366,7 +4502,7 @@ void Document::check_comment_subject_element(const Element* element) const
 		throw ParametersException("Empty element");
 	}
 	if (element->get_type() == elementRoot || element->get_type() == elementSM ||
-		element->get_type() == elementArchitecture) {
+		element->get_type() == elementRegion || element->get_type() == elementArchitecture) {
 		throw ParametersException("Bad element to comment");
 	}
 }
@@ -4463,6 +4599,33 @@ FAFindingList Document::check_fa() const
 		result.push_back(finding);
 	}
 	cyberiada_destroy_fa_findings(findings);
+	return result;
+}
+
+SMFindingList Document::check_sm() const
+{
+	SMFindingList result;
+	CyberiadaDocument doc;
+	CyberiadaSMFinding* findings = NULL;
+
+	if (is_architecture()) {
+		return result;
+	}
+	cyberiada_init_sm_document(&doc);
+	to_document(&doc);
+	int res = cyberiada_check_sm_document(&doc, &findings);
+	cyberiada_cleanup_sm_document(&doc);
+	if (res != CYBERIADA_NO_ERROR && res != CYBERIADA_CONSTRAINT_ERROR) {
+		CYB_CHECK_RESULT(res);
+	}
+	for (const CyberiadaSMFinding* f = findings; f; f = f->next) {
+		SMFinding finding;
+		finding.clause = f->clause ? f->clause : "";
+		finding.element = f->element_id ? f->element_id : "";
+		finding.message = f->message ? f->message : "";
+		result.push_back(finding);
+	}
+	cyberiada_destroy_sm_findings(findings);
 	return result;
 }
 
@@ -4711,6 +4874,9 @@ void Document::update_from_document(DocumentGeometryFormat gf, CyberiadaDocument
 				new_sm = new_state_machine(root->id, "", root->geometry_rect);
 			}
 			CYB_ASSERT(new_sm);
+			if (root->formal_title) {
+				new_sm->set_formal_name(root->formal_title);
+			}
 			Element* meta = metainfo_element;
 			new_sm->from_sm(sm, &meta);
 			if (meta) metainfo_element = static_cast<Comment*>(meta);
@@ -5210,6 +5376,9 @@ ID Document::generate_vertex_id(const Element* p) const
 	size_t id_num = 0;
 	ID result;
 	String base_name;
+	if (p != NULL && p->get_type() == elementRegion) {
+		p = p->get_parent();
+	}
 	if (p != NULL && p->get_type() != elementRoot && p->get_type() != elementSM &&
 		p->get_type() != elementArchitecture) {
 		base_name = p->get_id();
@@ -5224,6 +5393,19 @@ ID Document::generate_vertex_id(const Element* p) const
 		result = ID(s.str());
 		id_num++;
 	} while(find_element_by_id(result));	
+	return result;
+}
+
+ID Document::generate_region_id(const State* state, const ID& reserved) const
+{
+	size_t id_num = 0;
+	ID result;
+	do {
+		std::ostringstream s;
+		s << state->get_id() << REGION_ID_SEP << id_num << REGION_NAME_SUFFIX;
+		result = ID(s.str());
+		id_num++;
+	} while (result == reserved || find_element_by_id(result));
 	return result;
 }
 

@@ -1,5 +1,17 @@
 # libcyberiadamlpp project changelog
 
+## Version 1.3.0
+
+Added:
+- several regions of a state: `Region` (`elementRegion`), `State::has_regions`, `get_regions`,
+  `Document::new_region`; a state with one region is as before (docs/API.md, Regions).
+- the do activity `actionDo`.
+- the check of the PNST 984 constraints `Document::check_sm` (libcyberiadaml 1.3.0).
+
+Fixed:
+- a read state machine keeps its formal name.
+- a copied state keeps its formal name and the collapsed flag.
+
 ## Version 1.2.2
 
 Added:

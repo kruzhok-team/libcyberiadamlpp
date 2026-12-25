@@ -1,8 +1,8 @@
 # The Cyberiada State Machine C++ Library API
 
 The API is the installed header `cyberiada/cyberiadamlpp.h`, namespace `Cyberiada`; its
-comments are the reference of every call. This document gives the class model and the
-architecture documents.
+comments are the reference of every call. This document gives the class model, the regions of
+a state and the architecture documents.
 
 ## The class model
 
@@ -19,8 +19,9 @@ architecture documents.
  │   ├── Port                  a port of an ArchElement
  │   └── Junction
  ├── ElementCollection         the children
- │   ├── State
+ │   ├── State                 the actions; the children or the regions
  │   │   └── SubmachineState
+ │   ├── Region                one of several regions of a state
  │   ├── StateMachine          the transitions, the isomorphism check, the diff
  │   ├── Architecture          the implicit root of an architecture
  │   ├── ArchElement           an element: records, ports
@@ -47,6 +48,66 @@ architecture documents.
 
 `Document` wraps the C `CyberiadaDocument` of libcyberiadaml: every read, write, check and
 diff goes through the C library.
+
+## Regions
+
+A state with one region has no `Region`: its children are the children of the `State`, the
+region rect is `State::get_region_geometry_rect()`. A state with several (orthogonal) regions
+holds the `Region` elements only, and they hold the children:
+
+```
+ one region                         several regions
+ State p0  (region rect)            State p0
+ ├── InitialPseudostate             ├── Region p0-0:  (rect)
+ └── State                          │   ├── InitialPseudostate
+                                    │   └── State
+                                    └── Region p0-1:  (rect)
+                                        └── State
+```
+
+```cpp
+class Region: public ElementCollection;            // elementRegion; an id and a rect, no name
+
+bool                        State::has_regions() const;
+std::vector<const Region*>  State::get_regions() const;   // and the non-const one
+Region* Document::new_region(State* state, const Rect& r = Rect());
+Region* Document::new_region(State* state, const ID& id, const Rect& r = Rect());
+```
+
+- The children of a state are either regions or other elements, never both: a new element of a
+  state with regions takes a `Region` as the parent, otherwise `ParametersException`.
+- `new_region` of a state with children first moves them, with the region rect, into a region
+  of their own. The generated id is `<state id>-<number>:`. A submachine state takes no regions.
+- A state left with one `Region` is written as a state with one region and is read again
+  without the `Region`; the region id is kept only for several regions.
+- The rect of a region is relative to the state, the children are relative to the region, or to
+  the state when the region has no rect. For several regions the region rect of the `State` is
+  not used.
+- A region has no name and no color. The qualified name skips it, so two states of different
+  regions may have the same qualified name; the id tells them apart.
+- A region is not an end of a transition and not a subject of a comment.
+- `find_element_by_id`, `find_elements_by_type(s)`, `get_substates`, `get_vertexes`, `diff` and
+  the isomorphism check look inside the regions. A program that walks `get_children()` meets
+  `elementRegion` there.
+
+## Checks
+
+| Call | Rules | Exception with `strict` |
+|---|---|---|
+| `check_sm()` | the constraints of ПНСТ 984 | none, the findings only |
+| `check_fa()` | EXT-FA | `FAException` |
+| `check_arch()` | EXT-ARCH | `ArchException` |
+
+```cpp
+struct SMFinding {
+    String clause;        // the clause of the standard, "7.6.5"
+    ID     element;       // the node or the transition, empty for the document
+    String message;
+};
+typedef std::vector<SMFinding> SMFindingList;
+
+SMFindingList Document::check_sm() const;   // empty without findings and for an architecture
+```
 
 ## Architecture documents
 
