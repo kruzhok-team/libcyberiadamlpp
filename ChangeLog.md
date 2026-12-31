@@ -1,5 +1,11 @@
 # libcyberiadamlpp project changelog
 
+## Version 1.3.1 (unreleased)
+
+Added:
+- the text notation CyberiadaML-Text, experimental (libcyberiadaml 1.3.1 required):
+  `Document::encode_text`, `Document::find_element_by_reference`, `AmbiguousReferenceException`.
+
 ## Version 1.3.0
 
 Added:

@@ -1473,6 +1473,14 @@ namespace Cyberiada {
 											  bool strict_actions = false,
 											  bool skip_empty_behavior = false) const;
 
+		// the text notation CyberiadaML-Text (experimental): the names and the behavior without
+		// the ids and the geometry; skip_meta leaves out the format line and the metainformation
+		String                         encode_text(bool skip_meta = false) const;
+		// the element by its text notation reference: "Moving::Up", "Idle CALL -> Up";
+		// NotFoundException, AmbiguousReferenceException, ParametersException for a bad syntax
+		const Element*                 find_element_by_reference(const String& reference) const;
+		Element*                       find_element_by_reference(const String& reference);
+
 		void                           set_name(const Name& name) override;
 		const DocumentMetainformation& meta() const { return metainfo; }
 		DocumentMetainformation&       meta() { return metainfo; }
@@ -1710,6 +1718,12 @@ namespace Cyberiada {
 	class NotFoundException: public ParametersException {
 	public:
 		NotFoundException(const String& msg = "", const String& e = "Not Found Exception"):
+			ParametersException(msg, e) {}
+	};
+// -----------------------------------------------------------------------------
+	class AmbiguousReferenceException: public ParametersException {
+	public:
+		AmbiguousReferenceException(const String& msg = "", const String& e = "Ambiguous Reference Exception"):
 			ParametersException(msg, e) {}
 	};
 // -----------------------------------------------------------------------------

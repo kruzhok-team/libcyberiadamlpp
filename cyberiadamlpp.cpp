@@ -273,6 +273,7 @@ void Element::check_cyberiada_error(int res, const String& msg) const
 	case CYBERIADA_FA_ERROR: throw FAException(msg);
 	case CYBERIADA_ARCH_ERROR: throw ArchException(msg);
 	case CYBERIADA_NOT_FOUND: throw NotFoundException(msg);
+	case CYBERIADA_AMBIGUOUS_ERROR: throw AmbiguousReferenceException(msg);
 	case CYBERIADA_BAD_PARAMETER: throw ParametersException(msg);
     case CYBERIADA_ASSERT: throw AssertException(msg);
     case CYBERIADA_NOT_IMPLEMENTED: throw NotImplementedException(msg);
@@ -4627,6 +4628,51 @@ SMFindingList Document::check_sm() const
 	}
 	cyberiada_destroy_sm_findings(findings);
 	return result;
+}
+
+String Document::encode_text(bool skip_meta) const
+{
+	CyberiadaDocument doc;
+	char* buffer = NULL;
+	size_t size = 0;
+
+	cyberiada_init_sm_document(&doc);
+	to_document(&doc);
+	int res = cyberiada_encode_text(&doc, skip_meta ? CYBERIADA_FLAG_SKIP_META : CYBERIADA_FLAG_NO,
+									&buffer, &size);
+	cyberiada_cleanup_sm_document(&doc);
+	CYB_CHECK_RESULT(res);
+	CYB_ASSERT(buffer);
+	String text(buffer, size);
+	free(buffer);
+	return text;
+}
+
+const Element* Document::find_element_by_reference(const String& reference) const
+{
+	CyberiadaDocument doc;
+	CyberiadaNode* node = NULL;
+	CyberiadaEdge* edge = NULL;
+	ID found_id;
+
+	cyberiada_init_sm_document(&doc);
+	to_document(&doc);
+	int res = cyberiada_find_text_reference(&doc, reference.c_str(), &node, &edge);
+	if (node && node->id) {
+		found_id = node->id;
+	} else if (edge && edge->id) {
+		found_id = edge->id;
+	}
+	cyberiada_cleanup_sm_document(&doc);
+	check_cyberiada_error(res, reference);
+	const Element* element = find_element_by_id(found_id);
+	CYB_ASSERT(element);
+	return element;
+}
+
+Element* Document::find_element_by_reference(const String& reference)
+{
+	return const_cast<Element*>(static_cast<const Document*>(this)->find_element_by_reference(reference));
 }
 
 bool Document::is_architecture() const

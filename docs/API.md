@@ -41,7 +41,8 @@ a state and the architecture documents.
  │   ├── FAException
  │   └── ArchException
  ├── ParametersException
- │   └── NotFoundException
+ │   ├── NotFoundException
+ │   └── AmbiguousReferenceException
  ├── AssertException
  └── NotImplementedException
 ```
@@ -108,6 +109,27 @@ typedef std::vector<SMFinding> SMFindingList;
 
 SMFindingList Document::check_sm() const;   // empty without findings and for an architecture
 ```
+
+## Text notation (experimental)
+
+```cpp
+String         Document::encode_text(bool skip_meta = false) const;
+const Element* Document::find_element_by_reference(const String& reference) const;
+Element*       Document::find_element_by_reference(const String& reference);
+```
+
+CyberiadaML-Text, the text of a diagram for a reader or a language model; the notation and the
+references are those of libcyberiadaml (its `docs/API.md`, Text notation). `skip_meta` leaves
+out the `format:` line and the metainformation.
+
+| `find_element_by_reference` | |
+|---|---|
+| nothing found | `NotFoundException` |
+| several elements | `AmbiguousReferenceException`, the message is the reference |
+| a bad syntax | `ParametersException` |
+| an architecture, both calls | `NotImplementedException` |
+
+Each call converts the document to the C model.
 
 ## Architecture documents
 
