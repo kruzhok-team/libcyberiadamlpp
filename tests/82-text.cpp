@@ -75,6 +75,9 @@ int main(int, char**)
 		CYB_ASSERT(d.find_element_by_reference("#initial") == init);
 		CYB_ASSERT(d.find_element_by_reference("#comment") == note);
 		CYB_ASSERT(d.find_element_by_reference("Idle -> Up") == call);
+		CYB_ASSERT(d.reference_to_element(up) == "Moving::Up");
+		CYB_ASSERT(d.reference_to_element(note) == "#comment");
+		CYB_ASSERT(d.reference_to_element(call) == "Idle CALL [floor > 0] -> Up");
 
 		CYB_ASSERT(throws<NotFoundException>(d, "Stopped"));
 		CYB_ASSERT(throws<ParametersException>(d, "Moving::"));

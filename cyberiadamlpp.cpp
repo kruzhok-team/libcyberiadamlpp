@@ -4675,6 +4675,22 @@ Element* Document::find_element_by_reference(const String& reference)
 	return const_cast<Element*>(static_cast<const Document*>(this)->find_element_by_reference(reference));
 }
 
+String Document::reference_to_element(const Element* element) const
+{
+	CYB_ASSERT(element);
+	CyberiadaDocument doc;
+	char* text = NULL;
+
+	cyberiada_init_sm_document(&doc);
+	to_document(&doc);
+	int res = cyberiada_get_text_reference(&doc, element->get_id().c_str(), &text);
+	cyberiada_cleanup_sm_document(&doc);
+	check_cyberiada_error(res, element->get_id());
+	String reference(text);
+	free(text);
+	return reference;
+}
+
 bool Document::is_architecture() const
 {
 	return !children.empty() && children.front()->get_type() == elementArchitecture;

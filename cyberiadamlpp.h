@@ -1480,6 +1480,8 @@ namespace Cyberiada {
 		// NotFoundException, AmbiguousReferenceException, ParametersException for a bad syntax
 		const Element*                 find_element_by_reference(const String& reference) const;
 		Element*                       find_element_by_reference(const String& reference);
+		// the reference the element is found by: the full path, without the only state machine
+		String                         reference_to_element(const Element* element) const;
 
 		void                           set_name(const Name& name) override;
 		const DocumentMetainformation& meta() const { return metainfo; }

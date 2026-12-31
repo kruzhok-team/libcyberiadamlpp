@@ -116,6 +116,7 @@ SMFindingList Document::check_sm() const;   // empty without findings and for an
 String         Document::encode_text(bool skip_meta = false) const;
 const Element* Document::find_element_by_reference(const String& reference) const;
 Element*       Document::find_element_by_reference(const String& reference);
+String         Document::reference_to_element(const Element* element) const;
 ```
 
 CyberiadaML-Text, the text of a diagram for a reader or a language model; the notation and the
@@ -127,7 +128,7 @@ out the `format:` line and the metainformation.
 | nothing found | `NotFoundException` |
 | several elements | `AmbiguousReferenceException`, the message is the reference |
 | a bad syntax | `ParametersException` |
-| an architecture, both calls | `NotImplementedException` |
+| an architecture, all the calls | `NotImplementedException` |
 
 Each call converts the document to the C model.
 
